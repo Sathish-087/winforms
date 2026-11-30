@@ -93,6 +93,176 @@ public class KioskModeManagerTests
     }
 
     [WinFormsTheory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void KioskModeManager_ContainerControl_StandardValues_OnlyIncludesDesignerRoot(
+        bool userControlRoot,
+        bool useReferenceService)
+    {
+        using Container container = new();
+        using ContainerControl root = userControlRoot ? new UserControl() : new Form();
+        using Panel panel = new();
+        using DomainUpDown child = new();
+        using NumericUpDown sibling = new();
+        using PropertyGrid propertyGrid = new();
+        using UserControl nestedUserControl = new();
+        using PrintPreviewDialog unrelated = new();
+        using KioskModeManager manager = new();
+
+        root.Controls.Add(panel);
+        panel.Controls.Add(child);
+        root.Controls.Add(sibling);
+        root.Controls.Add(propertyGrid);
+        root.Controls.Add(nestedUserControl);
+        container.Add(root, "root");
+        container.Add(child, "child");
+        container.Add(sibling, "sibling");
+        container.Add(propertyGrid, "propertyGrid");
+        container.Add(nestedUserControl, "nestedUserControl");
+        container.Add(unrelated, "unrelated");
+
+        Mock<IDesignerHost> host = new();
+        host.Setup(h => h.RootComponent).Returns(root);
+        Mock<IReferenceService> references = new();
+        references.Setup(r => r.GetReferences(typeof(ContainerControl)))
+            .Returns([root, child, sibling, propertyGrid, nestedUserControl, unrelated]);
+        references.Setup(r => r.GetName(child)).Returns("child");
+        references.Setup(r => r.GetReference("child")).Returns(child);
+        Mock<ITypeDescriptorContext> context = new();
+        context.Setup(c => c.Container).Returns(container);
+        context.Setup(c => c.GetService(typeof(IDesignerHost))).Returns(host.Object);
+        if (useReferenceService)
+        {
+            context.Setup(c => c.GetService(typeof(IReferenceService))).Returns(references.Object);
+        }
+
+        PropertyDescriptor property = TypeDescriptor.GetProperties(manager)[nameof(KioskModeManager.ContainerControl)];
+        object[] values = property.Converter.GetStandardValues(context.Object).Cast<object>().ToArray();
+
+        Assert.Equal(2, values.Length);
+        Assert.Contains(null, values);
+        Assert.Contains(root, values);
+        Assert.DoesNotContain(child, values);
+        Assert.DoesNotContain(sibling, values);
+        Assert.DoesNotContain(propertyGrid, values);
+        Assert.DoesNotContain(nestedUserControl, values);
+        Assert.DoesNotContain(unrelated, values);
+
+        manager.ContainerControl = child;
+        Assert.Same(child, manager.ContainerControl);
+        Assert.DoesNotContain(child, property.Converter.GetStandardValues(context.Object).Cast<object>());
+        Assert.Equal("child", property.Converter.ConvertTo(context.Object, null, child, typeof(string)));
+        Assert.Same(child, property.Converter.ConvertFrom(context.Object, null, "child"));
+    }
+
+    [WinFormsTheory]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, true, true)]
+    public void KioskModeManager_ContainerControl_StandardValues_IncludesRootWhenReferencesOmitIt(
+        bool userControlRoot,
+        bool useReferenceService,
+        bool emptyReferences)
+    {
+        using Container container = new();
+        using ContainerControl root = userControlRoot ? new UserControl() : new Form();
+        using DomainUpDown child = new();
+        using KioskModeManager manager = new();
+        root.Controls.Add(child);
+        container.Add(child, "child");
+
+        Mock<IDesignerHost> host = new();
+        host.Setup(h => h.RootComponent).Returns(root);
+        Mock<IReferenceService> references = new();
+        references.Setup(r => r.GetReferences(typeof(ContainerControl)))
+            .Returns(emptyReferences ? [] : [child]);
+        Mock<ITypeDescriptorContext> context = new();
+        context.Setup(c => c.Container).Returns(container);
+        context.Setup(c => c.GetService(typeof(IDesignerHost))).Returns(host.Object);
+        if (useReferenceService)
+        {
+            context.Setup(c => c.GetService(typeof(IReferenceService))).Returns(references.Object);
+        }
+
+        PropertyDescriptor property = TypeDescriptor.GetProperties(manager)[nameof(KioskModeManager.ContainerControl)];
+        object[] values = property.Converter.GetStandardValues(context.Object).Cast<object>().ToArray();
+
+        Assert.Equal(2, values.Length);
+        Assert.Contains(null, values);
+        Assert.Contains(root, values);
+        Assert.DoesNotContain(child, values);
+    }
+
+    [WinFormsTheory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void KioskModeManager_ContainerControl_StandardValues_NamedRootCanBeSelectedWhenReferencesOmitIt(
+        bool userControlRoot,
+        bool referenceServiceResolvesRoot)
+    {
+        using Container container = new();
+        using ContainerControl root = userControlRoot ? new UserControl() : new Form();
+        using DomainUpDown child = new();
+        using KioskModeManager manager = new();
+        root.Controls.Add(child);
+        container.Add(root, "root");
+        container.Add(child, "child");
+
+        Mock<IDesignerHost> host = new();
+        host.Setup(h => h.RootComponent).Returns(root);
+        Mock<IReferenceService> references = new();
+        references.Setup(r => r.GetReferences(typeof(ContainerControl))).Returns([child]);
+        references.Setup(r => r.GetName(root)).Returns("root");
+        references.Setup(r => r.GetReference("root")).Returns(referenceServiceResolvesRoot ? root : null);
+        Mock<ITypeDescriptorContext> context = new();
+        context.Setup(c => c.Container).Returns(container);
+        context.Setup(c => c.GetService(typeof(IDesignerHost))).Returns(host.Object);
+        context.Setup(c => c.GetService(typeof(IReferenceService))).Returns(references.Object);
+
+        PropertyDescriptor property = TypeDescriptor.GetProperties(manager)[nameof(KioskModeManager.ContainerControl)];
+        object[] values = property.Converter.GetStandardValues(context.Object).Cast<object>().ToArray();
+
+        Assert.Equal(2, values.Length);
+        Assert.Contains(null, values);
+        Assert.Contains(root, values);
+        Assert.DoesNotContain(child, values);
+
+        string rootName = (string)property.Converter.ConvertTo(context.Object, null, root, typeof(string));
+        Assert.Equal("root", rootName);
+        object selectedRoot = property.Converter.ConvertFrom(context.Object, null, rootName);
+        Assert.Same(root, selectedRoot);
+        property.SetValue(manager, selectedRoot);
+        Assert.Same(root, manager.ContainerControl);
+    }
+
+    [WinFormsFact]
+    public void KioskModeManager_ContainerControl_StandardValues_WithoutDesignerHostPreservesAvailableReferences()
+    {
+        using Container container = new();
+        using Form root = new();
+        using PrintPreviewDialog unrelated = new();
+        using KioskModeManager manager = new();
+        container.Add(root, "root");
+        container.Add(unrelated, "unrelated");
+        Mock<ITypeDescriptorContext> context = new();
+        context.Setup(c => c.Container).Returns(container);
+
+        PropertyDescriptor property = TypeDescriptor.GetProperties(manager)[nameof(KioskModeManager.ContainerControl)];
+        object[] values = property.Converter.GetStandardValues(context.Object).Cast<object>().ToArray();
+
+        Assert.Contains(null, values);
+        Assert.Contains(root, values);
+        Assert.Contains(unrelated, values);
+    }
+
+    [WinFormsTheory]
     [InlineData(0)]
     [InlineData(1)]
     [InlineData(3000)]

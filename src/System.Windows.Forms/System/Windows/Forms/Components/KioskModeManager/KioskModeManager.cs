@@ -161,6 +161,7 @@ public class KioskModeManager : Component, ISupportInitialize
     [SRCategory(nameof(SR.CatBehavior))]
     [SRDescription(nameof(SR.KioskModeManagerContainerControlDescr))]
     [DefaultValue(null)]
+    [TypeConverter(typeof(KioskModeContainerControlConverter))]
     public ContainerControl? ContainerControl
     {
         get => _containerControl;
