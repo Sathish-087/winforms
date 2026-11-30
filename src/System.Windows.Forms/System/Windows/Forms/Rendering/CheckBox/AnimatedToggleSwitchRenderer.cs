@@ -720,9 +720,8 @@ internal readonly struct ToggleSwitchMetrics
     {
         TextFormatFlags textFormatFlags = AnimatedToggleSwitchRenderer.GetTextFormatFlags(control);
         Size contentSize = AnimatedToggleSwitchRenderer.MeasureText(control, textFormatFlags);
-        if (control is ButtonBase { Image: { } image, TextImageRelation: not TextImageRelation.Overlay } button)
+        if (control is ButtonBase { TextImageRelation: not TextImageRelation.Overlay, ToggleSwitchImageSize: { } imageSize } button)
         {
-            Size imageSize = image.Size;
             contentSize = button.TextImageRelation switch
             {
                 TextImageRelation.ImageAboveText or TextImageRelation.TextAboveImage => new Size(

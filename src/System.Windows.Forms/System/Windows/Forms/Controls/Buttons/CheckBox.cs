@@ -115,7 +115,7 @@ public partial class CheckBox : ButtonBase
     /// <summary>
     ///  Gets a value indicating whether the check box should render as the modern, animated toggle switch.
     /// </summary>
-    private bool IsToggleSwitchAppearance
+    internal override bool IsToggleSwitchAppearance
     {
         get
         {

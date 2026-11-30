@@ -167,7 +167,14 @@ public sealed partial class ImageList : Component, IHandle<HIMAGELIST>
             if (_imageSize.Width != value.Width || _imageSize.Height != value.Height)
             {
                 _imageSize = new Size(value.Width, value.Height);
-                PerformRecreateHandle();
+                if (HandleCreated)
+                {
+                    PerformRecreateHandle();
+                }
+                else
+                {
+                    ImageSizeChangedWithoutHandle?.Invoke(this, EventArgs.Empty);
+                }
             }
         }
     }
@@ -275,6 +282,8 @@ public sealed partial class ImageList : Component, IHandle<HIMAGELIST>
         add => _changeHandler += value;
         remove => _changeHandler -= value;
     }
+
+    internal event EventHandler? ImageSizeChangedWithoutHandle;
 
     private Bitmap CreateBitmap(Original original, out bool ownsBitmap)
     {

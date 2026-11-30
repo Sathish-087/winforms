@@ -227,7 +227,7 @@ public partial class RadioButton : ButtonBase
                 || FlatStyle != FlatStyle.Standard)
                 && base.OwnerDraw);
 
-    private bool IsToggleSwitchAppearance
+    internal override bool IsToggleSwitchAppearance
         => Appearance == Appearance.ToggleSwitch
             && EffectiveVisualStylesMode >= VisualStylesMode.Net11;
 

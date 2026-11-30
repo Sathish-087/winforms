@@ -50,6 +50,26 @@ public abstract partial class ButtonBase : Control, ICommandBindingTargetProvide
     private ButtonBackColorAnimator? _backColorAnimator;
     private AnimatedPopupButtonRenderer? _popupKeyCapRenderer;
 
+    internal virtual bool IsToggleSwitchAppearance => false;
+
+    internal Size? ToggleSwitchImageSize
+    {
+        get
+        {
+            if (_image is not null)
+            {
+                return _image.Size;
+            }
+
+            if (_imageList is not null && _imageIndex.ActualIndex >= 0 && _imageList.Images.Count > 0)
+            {
+                return _imageList.ImageSize;
+            }
+
+            return null;
+        }
+    }
+
     // Backing fields for the infrastructure to make ToolStripItem bindable and introduce (bindable) ICommand.
     private Input.ICommand? _command;
     private object? _commandParameter;
@@ -483,6 +503,7 @@ public abstract partial class ButtonBase : Control, ICommandBindingTargetProvide
 
             // If they were previously using keys - this should clear out the image key field.
             _imageIndex.Index = value;
+            UpdateToggleSwitchImageLayout();
             Invalidate();
         }
     }
@@ -526,6 +547,7 @@ public abstract partial class ButtonBase : Control, ICommandBindingTargetProvide
 
             // If they were previously using indexes - this should clear out the image index field.
             _imageIndex.Key = value;
+            UpdateToggleSwitchImageLayout();
             Invalidate();
         }
     }
@@ -556,6 +578,8 @@ public abstract partial class ButtonBase : Control, ICommandBindingTargetProvide
             {
                 _imageList.RecreateHandle -= recreateHandler;
                 _imageList.Disposed -= disposedHandler;
+                _imageList.ChangeHandle -= ImageListChangedHandle;
+                _imageList.ImageSizeChangedWithoutHandle -= ImageListChangedHandle;
             }
 
             // Make sure we don't have an Image as well as an ImageList
@@ -572,8 +596,14 @@ public abstract partial class ButtonBase : Control, ICommandBindingTargetProvide
             {
                 value.RecreateHandle += recreateHandler;
                 value.Disposed += disposedHandler;
+                if (this is CheckBox or RadioButton)
+                {
+                    value.ChangeHandle += ImageListChangedHandle;
+                    value.ImageSizeChangedWithoutHandle += ImageListChangedHandle;
+                }
             }
 
+            UpdateToggleSwitchImageLayout();
             Invalidate();
         }
     }
@@ -786,7 +816,13 @@ public abstract partial class ButtonBase : Control, ICommandBindingTargetProvide
 
     protected override AccessibleObject CreateAccessibilityInstance() => new ButtonBaseAccessibleObject(this);
 
-    private void DetachImageList(object? sender, EventArgs e) => ImageList = null;
+    private void DetachImageList(object? sender, EventArgs e)
+    {
+        if (ReferenceEquals(sender, _imageList))
+        {
+            ImageList = null;
+        }
+    }
 
     protected override void Dispose(bool disposing)
     {
@@ -794,6 +830,13 @@ public abstract partial class ButtonBase : Control, ICommandBindingTargetProvide
         {
             StopAnimate();
             _imageList?.Disposed -= DetachImageList;
+            _imageList?.ChangeHandle -= ImageListChangedHandle;
+            _imageList?.ImageSizeChangedWithoutHandle -= ImageListChangedHandle;
+            if (this is CheckBox or RadioButton)
+            {
+                _imageList?.RecreateHandle -= ImageListRecreateHandle;
+            }
+
             _textToolTip?.Dispose();
             _textToolTip = null;
             _backColorAnimator?.Dispose();
@@ -812,9 +855,32 @@ public abstract partial class ButtonBase : Control, ICommandBindingTargetProvide
 
     private void ImageListRecreateHandle(object? sender, EventArgs e)
     {
+        if (!ReferenceEquals(sender, _imageList))
+        {
+            return;
+        }
+
+        UpdateToggleSwitchImageLayout();
         if (IsHandleCreated)
         {
             Invalidate();
+        }
+    }
+
+    private void ImageListChangedHandle(object? sender, EventArgs e)
+    {
+        if (ReferenceEquals(sender, _imageList) && IsToggleSwitchAppearance)
+        {
+            UpdateToggleSwitchImageLayout();
+            Invalidate();
+        }
+    }
+
+    private void UpdateToggleSwitchImageLayout()
+    {
+        if (_image is null && IsToggleSwitchAppearance && TextImageRelation != TextImageRelation.Overlay)
+        {
+            LayoutTransaction.DoLayoutIf(AutoSize, ParentInternal, this, PropertyNames.Image);
         }
     }
 
