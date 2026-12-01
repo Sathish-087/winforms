@@ -16,6 +16,8 @@ namespace System.Windows.Forms.Rendering.CheckBox;
 /// </summary>
 internal sealed class AnimatedToggleSwitchRenderer : AnimatedControlRenderer
 {
+    internal const int VerticalImageTextGap = 2;
+    internal const int HorizontalImageTextGap = 2;
     private const int AnimationDuration = 150;
     private const int ThumbHorizontalGapLogical = 1;
     private const float MinimumThumbContrastRatio = 3f;
@@ -121,6 +123,24 @@ internal sealed class AnimatedToggleSwitchRenderer : AnimatedControlRenderer
             layoutOptions.MaxFocus = false;
             layoutOptions.GrowBorderBy1PxWhenDefault = false;
             layoutOptions.ImageSize = image.Size;
+            bool verticalImageText = !string.IsNullOrEmpty(Button.Text)
+                && Button.TextImageRelation is TextImageRelation.ImageAboveText or TextImageRelation.TextAboveImage;
+            if (verticalImageText)
+            {
+                // Reserve the gap in the image region so the shared layout accounts for it.
+                layoutOptions.ImageSize = new Size(image.Width, image.Height + VerticalImageTextGap);
+            }
+
+            bool horizontalImageText = Button.TextImageRelation is TextImageRelation.ImageBeforeText or TextImageRelation.TextBeforeImage
+                && !string.IsNullOrEmpty(Button.Text)
+                && textSize.Width <= textBounds.Width;
+            if (horizontalImageText)
+            {
+                layoutOptions.ImageSize = new Size(
+                    Math.Min(image.Width + HorizontalImageTextGap, textBounds.Width - textSize.Width),
+                    image.Height);
+            }
+
             layoutOptions.ImageAlign = Button.ImageAlign;
             layoutOptions.TextImageRelation = Button.TextImageRelation;
             layoutOptions.TextImageInset = 0;
@@ -129,6 +149,30 @@ internal sealed class AnimatedToggleSwitchRenderer : AnimatedControlRenderer
             layoutOptions.ClipImagesToClient = true;
 
             ButtonBaseAdapter.LayoutData layout = layoutOptions.Layout();
+            if (horizontalImageText)
+            {
+                int gap = Math.Min(HorizontalImageTextGap, Math.Max(0, layout.ImageBounds.Width - 1));
+                bool imageBeforeText = (Button.TextImageRelation == TextImageRelation.ImageBeforeText)
+                    != (Control.RightToLeft == RightToLeft.Yes);
+                if (!imageBeforeText)
+                {
+                    layout.ImageBounds.X += gap;
+                }
+
+                layout.ImageBounds.Width -= gap;
+            }
+
+            if (verticalImageText)
+            {
+                int gap = Math.Min(VerticalImageTextGap, Math.Max(0, layout.ImageBounds.Height));
+                if (Button.TextImageRelation == TextImageRelation.TextAboveImage)
+                {
+                    layout.ImageBounds.Y += gap;
+                }
+
+                layout.ImageBounds.Height -= gap;
+            }
+
             textBounds = layout.TextBounds;
             RenderControlImage(graphics, image, layout);
         }
@@ -726,9 +770,11 @@ internal readonly struct ToggleSwitchMetrics
             {
                 TextImageRelation.ImageAboveText or TextImageRelation.TextAboveImage => new Size(
                     Math.Max(contentSize.Width, imageSize.Width),
-                    contentSize.Height + imageSize.Height),
+                    contentSize.Height + imageSize.Height
+                        + (string.IsNullOrEmpty(control.Text) ? 0 : AnimatedToggleSwitchRenderer.VerticalImageTextGap)),
                 TextImageRelation.ImageBeforeText or TextImageRelation.TextBeforeImage => new Size(
-                    contentSize.Width + imageSize.Width,
+                    contentSize.Width + imageSize.Width
+                        + (string.IsNullOrEmpty(control.Text) ? 0 : AnimatedToggleSwitchRenderer.HorizontalImageTextGap),
                     Math.Max(contentSize.Height, imageSize.Height)),
                 _ => contentSize
             };

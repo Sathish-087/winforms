@@ -158,6 +158,380 @@ public class CheckBoxToggleSwitchTests
             diagnostic);
     }
 
+    [WinFormsTheory]
+    [InlineData(false, TextImageRelation.ImageBeforeText, RightToLeft.No, false)]
+    [InlineData(false, TextImageRelation.TextBeforeImage, RightToLeft.No, false)]
+    [InlineData(true, TextImageRelation.ImageBeforeText, RightToLeft.No, false)]
+    [InlineData(true, TextImageRelation.TextBeforeImage, RightToLeft.No, false)]
+    [InlineData(false, TextImageRelation.ImageBeforeText, RightToLeft.Yes, false)]
+    [InlineData(false, TextImageRelation.TextBeforeImage, RightToLeft.Yes, false)]
+    [InlineData(true, TextImageRelation.ImageBeforeText, RightToLeft.Yes, false)]
+    [InlineData(true, TextImageRelation.TextBeforeImage, RightToLeft.Yes, false)]
+    [InlineData(false, TextImageRelation.ImageBeforeText, RightToLeft.No, true)]
+    [InlineData(false, TextImageRelation.TextBeforeImage, RightToLeft.No, true)]
+    [InlineData(true, TextImageRelation.ImageBeforeText, RightToLeft.No, true)]
+    [InlineData(true, TextImageRelation.TextBeforeImage, RightToLeft.No, true)]
+    [InlineData(false, TextImageRelation.ImageBeforeText, RightToLeft.Yes, true)]
+    [InlineData(false, TextImageRelation.TextBeforeImage, RightToLeft.Yes, true)]
+    [InlineData(true, TextImageRelation.ImageBeforeText, RightToLeft.Yes, true)]
+    [InlineData(true, TextImageRelation.TextBeforeImage, RightToLeft.Yes, true)]
+    public void ToggleSwitch_ConstrainedWidth_ClipsImageAndRendersFullCaption(
+        bool radioButton,
+        TextImageRelation relation,
+        RightToLeft rightToLeft,
+        bool useImageList)
+    {
+        using SystemVisualSettingsTestScope settingsScope = new(
+            clientAreaAnimationEnabled: false,
+            highContrastEnabled: false);
+        using Bitmap image = new(240, 200);
+        using (Graphics graphics = Graphics.FromImage(image))
+        {
+            graphics.Clear(Color.Magenta);
+        }
+
+        using ImageList imageList = new() { ColorDepth = ColorDepth.Depth32Bit, ImageSize = image.Size };
+        using ButtonBase control = radioButton
+            ? new RadioButton { Appearance = Appearance.ToggleSwitch }
+            : new CheckBox { Appearance = Appearance.ToggleSwitch };
+        control.VisualStylesMode = VisualStylesMode.Net11;
+        control.BackColor = Color.White;
+        control.ForeColor = Color.Black;
+        control.AutoSize = false;
+        control.Size = new Size(220, 60);
+        control.RightToLeft = rightToLeft;
+        control.Text = "Toggle caption";
+        control.TextAlign = ContentAlignment.MiddleCenter;
+        control.ImageAlign = ContentAlignment.MiddleCenter;
+        control.TextImageRelation = relation;
+        if (useImageList)
+        {
+            imageList.Images.Add(image);
+            control.ImageList = imageList;
+            control.ImageIndex = 0;
+        }
+        else
+        {
+            control.Image = image;
+        }
+
+        using Bitmap rendered = new(control.Width, control.Height);
+        control.DrawToBitmap(rendered, control.ClientRectangle);
+        Rendering.CheckBox.ToggleSwitchMetrics metrics = Rendering.CheckBox.ToggleSwitchMetrics.Create(control);
+        ContentAlignment checkAlign = control is CheckBox checkBox
+            ? checkBox.RtlTranslatedCheckAlign
+            : ((RadioButton)control).RtlTranslatedCheckAlign;
+        Rectangle contentArea = Rendering.CheckBox.AnimatedToggleSwitchRenderer.GetTextBounds(
+            control,
+            checkAlign,
+            metrics);
+        Assert.True(HasCompleteCaption(control, rendered, contentArea, out string diagnostic), diagnostic);
+
+        Rectangle imageBounds = Rectangle.Empty;
+        Rectangle captionBounds = Rectangle.Empty;
+        for (int y = contentArea.Top; y < contentArea.Bottom; y++)
+        {
+            for (int x = contentArea.Left; x < contentArea.Right; x++)
+            {
+                int pixel = rendered.GetPixel(x, y).ToArgb();
+                Rectangle pixelBounds = new(x, y, 1, 1);
+                if (pixel == Color.Magenta.ToArgb())
+                {
+                    imageBounds = imageBounds.IsEmpty ? pixelBounds : Rectangle.Union(imageBounds, pixelBounds);
+                }
+                else if (pixel == Color.Black.ToArgb())
+                {
+                    captionBounds = captionBounds.IsEmpty ? pixelBounds : Rectangle.Union(captionBounds, pixelBounds);
+                }
+            }
+        }
+
+        Assert.False(imageBounds.IsEmpty);
+        Assert.True(imageBounds.Width < image.Width);
+        bool imageBeforeText = relation == TextImageRelation.ImageBeforeText;
+        if (rightToLeft == RightToLeft.Yes)
+        {
+            imageBeforeText = !imageBeforeText;
+        }
+
+        Assert.True(
+            imageBeforeText ? imageBounds.Right <= captionBounds.Left : captionBounds.Right <= imageBounds.Left,
+            $"Image {imageBounds} and caption {captionBounds} are not in the expected order.");
+    }
+
+    [WinFormsTheory]
+    [InlineData(false, TextImageRelation.ImageBeforeText, RightToLeft.No, 0)]
+    [InlineData(false, TextImageRelation.TextBeforeImage, RightToLeft.No, 0)]
+    [InlineData(true, TextImageRelation.ImageBeforeText, RightToLeft.No, 0)]
+    [InlineData(true, TextImageRelation.TextBeforeImage, RightToLeft.No, 0)]
+    [InlineData(false, TextImageRelation.ImageBeforeText, RightToLeft.Yes, 0)]
+    [InlineData(false, TextImageRelation.TextBeforeImage, RightToLeft.Yes, 0)]
+    [InlineData(true, TextImageRelation.ImageBeforeText, RightToLeft.Yes, 0)]
+    [InlineData(true, TextImageRelation.TextBeforeImage, RightToLeft.Yes, 0)]
+    [InlineData(false, TextImageRelation.ImageBeforeText, RightToLeft.No, 1)]
+    [InlineData(false, TextImageRelation.TextBeforeImage, RightToLeft.No, 1)]
+    [InlineData(true, TextImageRelation.ImageBeforeText, RightToLeft.No, 1)]
+    [InlineData(true, TextImageRelation.TextBeforeImage, RightToLeft.No, 1)]
+    [InlineData(false, TextImageRelation.ImageBeforeText, RightToLeft.Yes, 1)]
+    [InlineData(false, TextImageRelation.TextBeforeImage, RightToLeft.Yes, 1)]
+    [InlineData(true, TextImageRelation.ImageBeforeText, RightToLeft.Yes, 1)]
+    [InlineData(true, TextImageRelation.TextBeforeImage, RightToLeft.Yes, 1)]
+    [InlineData(false, TextImageRelation.ImageBeforeText, RightToLeft.No, 2)]
+    [InlineData(false, TextImageRelation.TextBeforeImage, RightToLeft.No, 2)]
+    [InlineData(true, TextImageRelation.ImageBeforeText, RightToLeft.No, 2)]
+    [InlineData(true, TextImageRelation.TextBeforeImage, RightToLeft.No, 2)]
+    [InlineData(false, TextImageRelation.ImageBeforeText, RightToLeft.Yes, 2)]
+    [InlineData(false, TextImageRelation.TextBeforeImage, RightToLeft.Yes, 2)]
+    [InlineData(true, TextImageRelation.ImageBeforeText, RightToLeft.Yes, 2)]
+    [InlineData(true, TextImageRelation.TextBeforeImage, RightToLeft.Yes, 2)]
+    [InlineData(false, TextImageRelation.ImageBeforeText, RightToLeft.No, 3)]
+    [InlineData(false, TextImageRelation.TextBeforeImage, RightToLeft.No, 3)]
+    [InlineData(true, TextImageRelation.ImageBeforeText, RightToLeft.No, 3)]
+    [InlineData(true, TextImageRelation.TextBeforeImage, RightToLeft.No, 3)]
+    [InlineData(false, TextImageRelation.ImageBeforeText, RightToLeft.Yes, 3)]
+    [InlineData(false, TextImageRelation.TextBeforeImage, RightToLeft.Yes, 3)]
+    [InlineData(true, TextImageRelation.ImageBeforeText, RightToLeft.Yes, 3)]
+    [InlineData(true, TextImageRelation.TextBeforeImage, RightToLeft.Yes, 3)]
+    public void ToggleSwitch_CaptionFitsContentWidth_WithLargeImage_RendersFullCaption(
+        bool radioButton,
+        TextImageRelation relation,
+        RightToLeft rightToLeft,
+        int extraWidth)
+    {
+        using SystemVisualSettingsTestScope settingsScope = new(
+            clientAreaAnimationEnabled: false,
+            highContrastEnabled: false);
+        using Bitmap image = new(240, 200);
+        using (Graphics graphics = Graphics.FromImage(image))
+        {
+            graphics.Clear(Color.Magenta);
+        }
+
+        using ButtonBase control = radioButton
+            ? new RadioButton { Appearance = Appearance.ToggleSwitch }
+            : new CheckBox { Appearance = Appearance.ToggleSwitch };
+        control.VisualStylesMode = VisualStylesMode.Net11;
+        control.BackColor = Color.White;
+        control.ForeColor = Color.Black;
+        control.AutoSize = false;
+        control.Size = new Size(450, 60);
+        control.RightToLeft = rightToLeft;
+        control.Text = "Toggle caption";
+        control.TextAlign = ContentAlignment.MiddleCenter;
+        control.ImageAlign = ContentAlignment.MiddleCenter;
+        control.TextImageRelation = relation;
+        control.Image = image;
+
+        Rendering.CheckBox.ToggleSwitchMetrics metrics = Rendering.CheckBox.ToggleSwitchMetrics.Create(control);
+        ContentAlignment checkAlign = control is CheckBox checkBox
+            ? checkBox.RtlTranslatedCheckAlign
+            : ((RadioButton)control).RtlTranslatedCheckAlign;
+        TextFormatFlags flags = Rendering.CheckBox.AnimatedToggleSwitchRenderer.GetTextFormatFlags(control);
+        Size textSize = Rendering.CheckBox.AnimatedToggleSwitchRenderer.MeasureText(control, flags);
+        Rectangle contentArea = Rendering.CheckBox.AnimatedToggleSwitchRenderer.GetTextBounds(
+            control,
+            checkAlign,
+            metrics);
+        control.Width += textSize.Width + extraWidth - contentArea.Width;
+        contentArea = Rendering.CheckBox.AnimatedToggleSwitchRenderer.GetTextBounds(control, checkAlign, metrics);
+        Assert.Equal(textSize.Width + extraWidth, contentArea.Width);
+
+        using Bitmap rendered = new(control.Width, control.Height);
+        control.DrawToBitmap(rendered, control.ClientRectangle);
+        Assert.True(HasCompleteCaption(control, rendered, contentArea, out string diagnostic), diagnostic);
+        if (extraWidth > 0)
+        {
+            bool imageVisible = false;
+            for (int y = contentArea.Top; y < contentArea.Bottom && !imageVisible; y++)
+            {
+                for (int x = contentArea.Left; x < contentArea.Right; x++)
+                {
+                    if (rendered.GetPixel(x, y).ToArgb() == Color.Magenta.ToArgb())
+                    {
+                        imageVisible = true;
+                        break;
+                    }
+                }
+            }
+
+            Assert.True(imageVisible, "The image should remain visible when there is room for it.");
+        }
+    }
+
+    [WinFormsTheory]
+    [InlineData(false, TextImageRelation.ImageBeforeText, RightToLeft.No, false)]
+    [InlineData(false, TextImageRelation.TextBeforeImage, RightToLeft.No, false)]
+    [InlineData(true, TextImageRelation.ImageBeforeText, RightToLeft.No, false)]
+    [InlineData(true, TextImageRelation.TextBeforeImage, RightToLeft.No, false)]
+    [InlineData(false, TextImageRelation.ImageBeforeText, RightToLeft.Yes, false)]
+    [InlineData(false, TextImageRelation.TextBeforeImage, RightToLeft.Yes, false)]
+    [InlineData(true, TextImageRelation.ImageBeforeText, RightToLeft.Yes, false)]
+    [InlineData(true, TextImageRelation.TextBeforeImage, RightToLeft.Yes, false)]
+    [InlineData(false, TextImageRelation.ImageBeforeText, RightToLeft.No, true)]
+    [InlineData(false, TextImageRelation.TextBeforeImage, RightToLeft.No, true)]
+    [InlineData(true, TextImageRelation.ImageBeforeText, RightToLeft.No, true)]
+    [InlineData(true, TextImageRelation.TextBeforeImage, RightToLeft.No, true)]
+    [InlineData(false, TextImageRelation.ImageBeforeText, RightToLeft.Yes, true)]
+    [InlineData(false, TextImageRelation.TextBeforeImage, RightToLeft.Yes, true)]
+    [InlineData(true, TextImageRelation.ImageBeforeText, RightToLeft.Yes, true)]
+    [InlineData(true, TextImageRelation.TextBeforeImage, RightToLeft.Yes, true)]
+    public void ToggleSwitch_HorizontalImageText_ReservesSpacing(
+        bool radioButton,
+        TextImageRelation relation,
+        RightToLeft rightToLeft,
+        bool autoSize)
+    {
+        using SystemVisualSettingsTestScope settingsScope = new(
+            clientAreaAnimationEnabled: false,
+            highContrastEnabled: false);
+        using Bitmap image = new(240, 32);
+        using (Graphics graphics = Graphics.FromImage(image))
+        {
+            graphics.Clear(Color.Magenta);
+        }
+
+        using ButtonBase control = radioButton
+            ? new RadioButton { Appearance = Appearance.ToggleSwitch }
+            : new CheckBox { Appearance = Appearance.ToggleSwitch };
+        control.VisualStylesMode = VisualStylesMode.Net11;
+        control.BackColor = Color.White;
+        control.ForeColor = Color.Black;
+        control.Size = new Size(220, 60);
+        control.RightToLeft = rightToLeft;
+        control.Text = "Toggle caption";
+        control.TextAlign = ContentAlignment.MiddleCenter;
+        control.ImageAlign = ContentAlignment.MiddleCenter;
+        control.TextImageRelation = relation;
+        Size textOnlyPreferredSize = control.GetPreferredSize(Size.Empty);
+        control.Image = image;
+        using Form parent = new();
+        if (autoSize)
+        {
+            control.AutoSize = true;
+            parent.Controls.Add(control);
+            parent.CreateControl();
+            control.CreateControl();
+            Assert.Equal(textOnlyPreferredSize.Width + image.Width + 2, control.Width);
+        }
+
+        TextFormatFlags flags = Rendering.CheckBox.AnimatedToggleSwitchRenderer.GetTextFormatFlags(control);
+        Size textSize = Rendering.CheckBox.AnimatedToggleSwitchRenderer.MeasureText(control, flags);
+        using Bitmap reference = new(textSize.Width, textSize.Height);
+        using (Graphics graphics = Graphics.FromImage(reference))
+        {
+            graphics.Clear(Color.White);
+            TextRenderer.DrawText(graphics, control.Text, control.Font, new Rectangle(Point.Empty, textSize), Color.Black, flags);
+        }
+
+        static Rectangle FindColorBounds(Bitmap bitmap, Rectangle area, Color color)
+        {
+            Rectangle bounds = Rectangle.Empty;
+            for (int y = area.Top; y < area.Bottom; y++)
+            {
+                for (int x = area.Left; x < area.Right; x++)
+                {
+                    if (bitmap.GetPixel(x, y).ToArgb() == color.ToArgb())
+                    {
+                        Rectangle pixel = new(x, y, 1, 1);
+                        bounds = bounds.IsEmpty ? pixel : Rectangle.Union(bounds, pixel);
+                    }
+                }
+            }
+
+            return bounds;
+        }
+
+        Rectangle referenceText = FindColorBounds(reference, new Rectangle(Point.Empty, textSize), Color.Black);
+        Rendering.CheckBox.ToggleSwitchMetrics metrics = Rendering.CheckBox.ToggleSwitchMetrics.Create(control);
+        ContentAlignment checkAlign = control is CheckBox checkBox
+            ? checkBox.RtlTranslatedCheckAlign
+            : ((RadioButton)control).RtlTranslatedCheckAlign;
+        Rectangle contentArea = Rendering.CheckBox.AnimatedToggleSwitchRenderer.GetTextBounds(
+            control,
+            checkAlign,
+            metrics);
+        using Bitmap rendered = new(control.Width, control.Height);
+        control.DrawToBitmap(rendered, control.ClientRectangle);
+        Rectangle imageBounds = FindColorBounds(rendered, contentArea, Color.Magenta);
+        Rectangle textBounds = FindColorBounds(rendered, contentArea, Color.Black);
+        Assert.False(referenceText.IsEmpty);
+        Assert.False(imageBounds.IsEmpty);
+        Assert.True(HasCompleteCaption(control, rendered, contentArea, out string diagnostic), diagnostic);
+        bool imageBeforeText = (relation == TextImageRelation.ImageBeforeText) != (rightToLeft == RightToLeft.Yes);
+        int gap = imageBeforeText ? textBounds.Left - imageBounds.Right : imageBounds.Left - textBounds.Right;
+        int glyphMargin = imageBeforeText ? referenceText.Left : textSize.Width - referenceText.Right;
+        Assert.True(gap >= glyphMargin + 2, $"Visible gap {gap}; glyph margin {glyphMargin}.");
+    }
+
+    [WinFormsTheory]
+    [InlineData(false, TextImageRelation.ImageAboveText)]
+    [InlineData(false, TextImageRelation.TextAboveImage)]
+    [InlineData(true, TextImageRelation.ImageAboveText)]
+    [InlineData(true, TextImageRelation.TextAboveImage)]
+    public void ToggleSwitch_ConstrainedHeight_ImageTextSpacingNotLessThanClassic(
+        bool radioButton,
+        TextImageRelation relation)
+    {
+        using SystemVisualSettingsTestScope settingsScope = new(
+            clientAreaAnimationEnabled: false,
+            highContrastEnabled: false);
+        using Bitmap image = new(240, 200);
+        using (Graphics graphics = Graphics.FromImage(image))
+        {
+            graphics.Clear(Color.Magenta);
+        }
+
+        (int Gap, Rectangle Image, Rectangle Caption) MeasureGap(VisualStylesMode mode)
+        {
+            using ButtonBase control = radioButton
+                ? new RadioButton { Appearance = Appearance.ToggleSwitch }
+                : new CheckBox { Appearance = Appearance.ToggleSwitch };
+            control.VisualStylesMode = mode;
+            control.BackColor = Color.White;
+            control.ForeColor = Color.Black;
+            control.AutoSize = false;
+            control.Size = new Size(440, 68);
+            control.Image = image;
+            control.ImageAlign = ContentAlignment.MiddleCenter;
+            control.Text = "Toggle switch image test";
+            control.TextAlign = ContentAlignment.MiddleCenter;
+            control.TextImageRelation = relation;
+
+            using Bitmap rendered = new(control.Width, control.Height);
+            control.DrawToBitmap(rendered, control.ClientRectangle);
+            Rectangle imageBounds = Rectangle.Empty;
+            Rectangle captionBounds = Rectangle.Empty;
+            for (int y = 0; y < rendered.Height; y++)
+            {
+                for (int x = 40; x < rendered.Width; x++)
+                {
+                    int pixel = rendered.GetPixel(x, y).ToArgb();
+                    Rectangle point = new(x, y, 1, 1);
+                    if (pixel == Color.Magenta.ToArgb())
+                    {
+                        imageBounds = imageBounds.IsEmpty ? point : Rectangle.Union(imageBounds, point);
+                    }
+                    else if (pixel == Color.Black.ToArgb())
+                    {
+                        captionBounds = captionBounds.IsEmpty ? point : Rectangle.Union(captionBounds, point);
+                    }
+                }
+            }
+
+            Assert.False(imageBounds.IsEmpty);
+            Assert.False(captionBounds.IsEmpty);
+            int gap = relation == TextImageRelation.ImageAboveText
+                ? captionBounds.Top - imageBounds.Bottom
+                : imageBounds.Top - captionBounds.Bottom;
+            return (gap, imageBounds, captionBounds);
+        }
+
+        var classic = MeasureGap(VisualStylesMode.Classic);
+        var modern = MeasureGap(VisualStylesMode.Net11);
+        Assert.True(classic.Gap >= 0);
+        Assert.True(modern.Gap >= classic.Gap, $"Classic: {classic}; modern: {modern}.");
+    }
+
     [WinFormsFact]
     public void ToggleSwitch_CaptionComparison_RejectsMissingGlyphPixel()
     {
@@ -314,6 +688,11 @@ public class CheckBoxToggleSwitchTests
             TextImageRelation.TextBeforeImage => textBounds.Right <= imageBounds.Left,
             _ => false
         }, $"Incorrect image/text order for {relation}: image {imageBounds}, text {textBounds}.");
+
+        if (relation == TextImageRelation.TextAboveImage)
+        {
+            Assert.True(imageBounds.Top - textBounds.Bottom >= 2);
+        }
     }
 
     public static IEnumerable<object[]> RenderingMatrixData()
