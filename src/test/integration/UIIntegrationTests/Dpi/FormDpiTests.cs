@@ -101,8 +101,15 @@ public class FormDpiTests : ControlTestBase
 
             DpiMessageHelper.TriggerDpiMessage(PInvokeCore.WM_DPICHANGED, form, newDpi);
             float factor = (float)newDpi / oldDpi;
-            Assert.Equal(initialMinimumSize * factor, form.MinimumSize);
-            Assert.Equal(initialMaximumSize * factor, form.MaximumSize);
+            Drawing.Size expectedMinimumSize = new(
+                (int)Math.Round(initialMinimumSize.Width * factor),
+                (int)Math.Round(initialMinimumSize.Height * factor));
+            Drawing.Size expectedMaximumSize = new(
+                (int)Math.Round(initialMaximumSize.Width * factor),
+                (int)Math.Round(initialMaximumSize.Height * factor));
+
+            Assert.Equal(expectedMinimumSize, form.MinimumSize);
+            Assert.Equal(expectedMaximumSize, form.MaximumSize);
             form.Close();
         }
         finally

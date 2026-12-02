@@ -4608,8 +4608,8 @@ public partial class Form : ContainerControl
         // Scale the client area by the DPI ratio and let Windows scale the non-client area.
         if (AutoScaleMode == AutoScaleMode.Dpi)
         {
-            // desiredSize = GetDpiScaledSize(deviceDpiOld, deviceDpiNew, desiredSize);
-            return false;
+            desiredSize = GetDpiScaledSize(deviceDpiOld, deviceDpiNew, desiredSize);
+            return true;
         }
 
         // Calculate AutoscaleFactor for AutoScaleMode.Font. We will be using this factor to scale child controls
