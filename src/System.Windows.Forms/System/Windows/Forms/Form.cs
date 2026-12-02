@@ -4555,7 +4555,13 @@ public partial class Form : ContainerControl
                 }
 
                 UpdateWindowIcon(redrawFrame: true, dpi: e.DeviceDpiNew);
-                ScaleContainerForDpi(e.DeviceDpiNew, e.DeviceDpiOld, e.SuggestedRectangle);
+                bool dpiScaledSizeWasCustomized = AutoScaleMode == AutoScaleMode.Dpi
+                    && e.SuggestedRectangle.Size != GetDpiScaledSize(e.DeviceDpiOld, e.DeviceDpiNew, Size);
+                ScaleContainerForDpi(
+                    e.DeviceDpiNew,
+                    e.DeviceDpiOld,
+                    e.SuggestedRectangle,
+                    dpiScaledSizeWasCustomized);
             }
             finally
             {
@@ -4599,9 +4605,10 @@ public partial class Form : ContainerControl
         // Compute font for the current DPI and cache it. DPI specific fonts cache is available only in PermonitorV2 mode applications.
         Font fontForDpi = GetScaledFont(Font, deviceDpiNew, deviceDpiOld);
 
-        // If AutoScaleMode=AutoScaleMode.Dpi then we continue with the linear size we get from Windows for the top-level window.
+        // Scale the client area by the DPI ratio and let Windows scale the non-client area.
         if (AutoScaleMode == AutoScaleMode.Dpi)
         {
+            // desiredSize = GetDpiScaledSize(deviceDpiOld, deviceDpiNew, desiredSize);
             return false;
         }
 
@@ -4651,6 +4658,52 @@ public partial class Form : ContainerControl
         return true;
     }
 
+    private Size GetDpiScaledSize(int deviceDpiOld, int deviceDpiNew, Size desiredSize)
+    {
+        CreateParams dpiCreateParams = CreateParams;
+        RECT dpiAdornmentAtOldDpi = default;
+        RECT dpiAdornmentAtNewDpi = default;
+
+        WINDOW_STYLE dpiStyle = (WINDOW_STYLE)dpiCreateParams.Style;
+        WINDOW_EX_STYLE dpiExStyle = (WINDOW_EX_STYLE)dpiCreateParams.ExStyle;
+
+        if (OsVersion.IsWindows10_1703OrGreater())
+        {
+            PInvoke.AdjustWindowRectExForDpi(ref dpiAdornmentAtOldDpi, dpiStyle, false, dpiExStyle, (uint)deviceDpiOld);
+            PInvoke.AdjustWindowRectExForDpi(ref dpiAdornmentAtNewDpi, dpiStyle, false, dpiExStyle, (uint)deviceDpiNew);
+        }
+        else
+        {
+            PInvoke.AdjustWindowRectEx(ref dpiAdornmentAtOldDpi, dpiStyle, false, dpiExStyle);
+            dpiAdornmentAtNewDpi = dpiAdornmentAtOldDpi;
+        }
+
+        int oldDpiVerticalScrollBarWidth = VScroll
+            ? SystemInformation.GetVerticalScrollBarWidthForDpi(deviceDpiOld)
+            : 0;
+        int oldDpiHorizontalScrollBarHeight = HScroll
+            ? SystemInformation.GetHorizontalScrollBarHeightForDpi(deviceDpiOld)
+            : 0;
+        int newDpiVerticalScrollBarWidth = VScroll
+            ? SystemInformation.GetVerticalScrollBarWidthForDpi(deviceDpiNew)
+            : 0;
+        int newDpiHorizontalScrollBarHeight = HScroll
+            ? SystemInformation.GetHorizontalScrollBarHeightForDpi(deviceDpiNew)
+            : 0;
+
+        int dpiClientWidth = desiredSize.Width - dpiAdornmentAtOldDpi.Width - oldDpiVerticalScrollBarWidth;
+        int dpiClientHeight = desiredSize.Height - dpiAdornmentAtOldDpi.Height - oldDpiHorizontalScrollBarHeight;
+        double dpiScaleFactor = (double)deviceDpiNew / deviceDpiOld;
+
+        return new Size(
+            (int)Math.Round(dpiClientWidth * dpiScaleFactor)
+                + dpiAdornmentAtNewDpi.Width
+                + newDpiVerticalScrollBarWidth,
+            (int)Math.Round(dpiClientHeight * dpiScaleFactor)
+                + dpiAdornmentAtNewDpi.Height
+                + newDpiHorizontalScrollBarHeight);
+    }
+
     /// <summary>
     ///  Handles the WM_GETDPISCALEDSIZE message, this is a chance for the application to
     ///  scale window size non-lineary. If this message is not processed, the size is scaled linearly by Windows.
@@ -4665,18 +4718,22 @@ public partial class Form : ContainerControl
     {
         DefWndProc(ref m);
 
-        Size desiredSize = default;
-        if ((_dpiFormSizes is not null && _dpiFormSizes.TryGetValue(m.WParamInternal.LOWORD, out desiredSize))
-            || OnGetDpiScaledSize(DeviceDpiInternal, m.WParamInternal.LOWORD, ref desiredSize))
+        SIZE* size = (SIZE*)m.LParamInternal;
+        Size desiredSize = new(size->cx, size->cy);
+        if (_dpiFormSizes is not null
+            && _dpiFormSizes.TryGetValue(m.WParamInternal.LOWORD, out Size cachedSize))
         {
-            SIZE* size = (SIZE*)m.LParamInternal;
-            size->cx = desiredSize.Width;
-            size->cy = desiredSize.Height;
-            m.ResultInternal = (LRESULT)1;
+            desiredSize = cachedSize;
+        }
+        else if (!OnGetDpiScaledSize(DeviceDpiInternal, m.WParamInternal.LOWORD, ref desiredSize))
+        {
+            m.ResultInternal = (LRESULT)0;
             return;
         }
 
-        m.ResultInternal = (LRESULT)0;
+        size->cx = desiredSize.Width;
+        size->cy = desiredSize.Height;
+        m.ResultInternal = (LRESULT)1;
     }
 
     [EditorBrowsable(EditorBrowsableState.Advanced)]

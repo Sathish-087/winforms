@@ -1372,7 +1372,11 @@ public class ContainerControl : ScrollableControl, IContainerControl
         }
     }
 
-    internal void ScaleContainerForDpi(int deviceDpiNew, int deviceDpiOld, Rectangle suggestedRectangle)
+    internal void ScaleContainerForDpi(
+        int deviceDpiNew,
+        int deviceDpiOld,
+        Rectangle suggestedRectangle,
+        bool dpiScaledSizeWasCustomized)
     {
         CommonProperties.xClearAllPreferredSizeCaches(this);
         SuspendAllLayout(this);
@@ -1380,11 +1384,17 @@ public class ContainerControl : ScrollableControl, IContainerControl
         {
             if (AppContextSwitches.ScaleTopLevelFormMinMaxSizeForDpi)
             {
-                // AutoscaleFactor is not updated until after the OnFontChanged event is raised. Hence, computing
-                // factor based on the change in bounds of the Form, which aligns with AutoscaleFactor for both
-                // AutoscaleMode is Font and/or Dpi. Especially after adding support for non-linear Form size in PMv2.
-                float xScaleFactor = (float)suggestedRectangle.Width / Width;
-                float yScaleFactor = (float)suggestedRectangle.Height / Height;
+                // AutoscaleFactor is not updated until after the OnFontChanged event is raised. For DPI
+                // autoscaling, the client-area-aware suggested bounds do not represent the scale for
+                // MinimumSize and MaximumSize, so use the DPI ratio directly unless a derived form
+                // customized the negotiated size.
+                bool useDpiScaleFactor = AutoScaleMode == AutoScaleMode.Dpi && !dpiScaledSizeWasCustomized;
+                float xScaleFactor = useDpiScaleFactor
+                    ? (float)deviceDpiNew / deviceDpiOld
+                    : (float)suggestedRectangle.Width / Width;
+                float yScaleFactor = useDpiScaleFactor
+                    ? (float)deviceDpiNew / deviceDpiOld
+                    : (float)suggestedRectangle.Height / Height;
                 ScaleMinMaxSize(xScaleFactor, yScaleFactor, updateContainerSize: false);
             }
 

@@ -49,6 +49,31 @@ public class FormDpiTests : ControlTestBase
         }
     }
 
+    [WinFormsFact]
+    public void Form_DpiChanged_GetDpiScaledSizeOverrideReturningFalse_UsesLinearSize()
+    {
+        DPI_AWARENESS_CONTEXT originalAwarenessContext = PInvoke.SetThreadDpiAwarenessContext(
+            DPI_AWARENESS_CONTEXT.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        typeof(ScaleHelper).TestAccessor.Dynamic.InitializeStatics();
+        try
+        {
+            using DpiOverrideForm form = new();
+            form.AutoScaleMode = AutoScaleMode.Dpi;
+            form.Show();
+
+            Drawing.Size initialSize = form.Size;
+            int oldDpi = form.DeviceDpi;
+            int newDpi = oldDpi * 2;
+            DpiMessageHelper.TriggerDpiMessage(PInvokeCore.WM_DPICHANGED, form, newDpi);
+
+            Assert.Equal(initialSize * 2, form.Size);
+        }
+        finally
+        {
+            PInvoke.SetThreadDpiAwarenessContext(originalAwarenessContext);
+        }
+    }
+
     [WinFormsTheory]
     [InlineData(3.5 * ScaleHelper.OneHundredPercentLogicalDpi)]
     public void Form_DpiChanged_MinMaxSizeNotChanged_Default(int newDpi)
@@ -70,10 +95,14 @@ public class FormDpiTests : ControlTestBase
             form.MaximumSize = maxSize;
             form.AutoScaleMode = AutoScaleMode.Dpi;
             form.Show();
+            int oldDpi = form.DeviceDpi;
+            Drawing.Size initialMinimumSize = form.MinimumSize;
+            Drawing.Size initialMaximumSize = form.MaximumSize;
+
             DpiMessageHelper.TriggerDpiMessage(PInvokeCore.WM_DPICHANGED, form, newDpi);
-            var factor = (float)newDpi / ScaleHelper.OneHundredPercentLogicalDpi;
-            Assert.Equal(minSize * factor, form.MinimumSize);
-            Assert.Equal(maxSize * factor, form.MaximumSize);
+            float factor = (float)newDpi / oldDpi;
+            Assert.Equal(initialMinimumSize * factor, form.MinimumSize);
+            Assert.Equal(initialMaximumSize * factor, form.MaximumSize);
             form.Close();
         }
         finally
@@ -136,16 +165,17 @@ public class FormDpiTests : ControlTestBase
             using Form form = new();
             form.AutoScaleMode = AutoScaleMode.Font;
             form.Show();
-
+            Drawing.Size initialSize = form.Size;
             DpiMessageHelper.TriggerDpiMessage(PInvokeCore.WM_DPICHANGED, form, newDpi);
             Drawing.Size nonLinearSize = form.Size;
+            Assert.NotEqual(initialSize, nonLinearSize);
 
             // Rollback to 96 Dpi, and change AutoScaleMode to check with linear size
             DpiMessageHelper.TriggerDpiMessage(PInvokeCore.WM_DPICHANGED, form, ScaleHelper.OneHundredPercentLogicalDpi);
             form.AutoScaleMode = AutoScaleMode.Dpi;
 
             DpiMessageHelper.TriggerDpiMessage(PInvokeCore.WM_DPICHANGED, form, newDpi);
-            Assert.NotEqual(form.Size, nonLinearSize);
+            Assert.NotEqual(initialSize, form.Size);
             form.Close();
         }
         finally
@@ -241,5 +271,11 @@ public class FormDpiTests : ControlTestBase
             // Reset back to original awareness context.
             PInvoke.SetThreadDpiAwarenessContext(originalAwarenessContext);
         }
+    }
+
+    private sealed class DpiOverrideForm : Form
+    {
+        protected override bool OnGetDpiScaledSize(int deviceDpiOld, int deviceDpiNew, ref Drawing.Size desiredSize)
+            => false;
     }
 }
