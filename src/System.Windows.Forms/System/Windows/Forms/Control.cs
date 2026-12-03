@@ -5059,6 +5059,9 @@ public unsafe partial class Control :
                     ChildControls = null;
                 }
 
+                DisposeFontHandle();
+                _scaledFontWrapper?.Dispose();
+                _scaledFontWrapper = null;
                 ClearDpiFonts();
                 base.Dispose(disposing);
             }
@@ -10504,12 +10507,14 @@ public unsafe partial class Control :
         for (int i = 0; i < children.Count; i++)
         {
             Control child = children[i];
+            bool receivesFontChanged = !child.IsFontSet()
+                || child is ContainerControl { IsDpiChangeScalingRequired: true };
 
-            // During a font-driven parent scale, handleless inherited containers are scaled here.
-            // A handleless Font container whose DPI is stale also needs this path when it is
-            // created on a monitor with a different DPI.
-            if (child is ContainerControl container
-                && causedByFontChanged)
+            // Skip containers that will scale through OnParentFontChanged. Containers with an explicit
+            // font do not receive that notification unless DPI scaling requires it.
+            if (causedByFontChanged
+                && child is ContainerControl
+                && receivesFontChanged)
             {
                 bool scaleHandlelessContainer = !container.IsHandleCreated
                     && (container.AutoScaleMode == AutoScaleMode.Inherit
@@ -10533,7 +10538,10 @@ public unsafe partial class Control :
                 }
             }
 
-            child.Scale(includedFactor, excludedFactor, requestingControl, causedByFontChanged);
+            // An explicit font also stops notifications at non-container controls (for example, Panel).
+            // Scale their descendants recursively instead of waiting for a font change that will not arrive.
+            bool scaleDescendantsThroughFontChanged = causedByFontChanged && receivesFontChanged;
+            child.Scale(includedFactor, excludedFactor, requestingControl, scaleDescendantsThroughFontChanged);
         }
     }
 

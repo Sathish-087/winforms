@@ -1456,6 +1456,56 @@ public class TreeViewTests
         Assert.Throws<InvalidEnumArgumentException>("value", () => treeView.DrawMode = value);
     }
 
+    [WinFormsTheory]
+    [InlineData(0, 0, 0, 10, false)]
+    [InlineData(0, 0, 10, 0, false)]
+    [InlineData(10, 0, 0, 10, false)]
+    [InlineData(0, 10, 10, 0, false)]
+    [InlineData(0, 0, 10, 10, true)]
+    public unsafe void TreeView_WndProc_CustomDrawOwnerDrawText_ReturnsExpected(
+        int left,
+        int top,
+        int right,
+        int bottom,
+        bool expectPostPaint)
+    {
+        using SubTreeView treeView = new()
+        {
+            DrawMode = TreeViewDrawMode.OwnerDrawText
+        };
+
+        TreeNode node = treeView.Nodes.Add("Node");
+        treeView.CreateControl();
+
+        NMTVCUSTOMDRAW customDraw = new()
+        {
+            nmcd = new()
+            {
+                hdr = new()
+                {
+                    code = PInvoke.NM_CUSTOMDRAW
+                },
+                dwDrawStage = NMCUSTOMDRAW_DRAW_STAGE.CDDS_ITEMPREPAINT,
+                dwItemSpec = (nuint)(nint)node.Handle,
+                rc = new RECT(left, top, right, bottom)
+            }
+        };
+
+        Message message = new()
+        {
+            HWnd = treeView.Handle,
+            Msg = (int)MessageId.WM_REFLECT_NOTIFY,
+            LParam = (nint)(&customDraw)
+        };
+
+        treeView.WndProc(ref message);
+
+        nint expected = expectPostPaint
+            ? (nint)(PInvoke.CDRF_NEWFONT | PInvoke.CDRF_NOTIFYPOSTPAINT)
+            : (nint)PInvoke.CDRF_NEWFONT;
+        Assert.Equal(expected, message.Result);
+    }
+
     public static IEnumerable<object[]> ForeColor_Set_TestData()
     {
         yield return new object[] { Color.Empty, SystemColors.WindowText };
@@ -5939,6 +5989,67 @@ public class TreeViewTests
         Assert.Throws<NullReferenceException>(() => control.OnKeyUp(null));
     }
 
+    // Scenario: Recreating a tree discards old item mappings while preserving current node lookup and selection.
+    [WinFormsFact]
+    public void TreeView_RecreateHandle_ClearsStaleNodeMappings()
+    {
+        using SubTreeView control = new();
+        TreeNode parent = control.Nodes.Add("parent");
+        TreeNode child = parent.Nodes.Add("child");
+        parent.Expand();
+        control.SelectedNode = child;
+        Assert.NotEqual(IntPtr.Zero, control.Handle);
+
+        // A sentinel models an old native item handle even if Windows reuses all real handle values.
+        nint staleHandle = -1;
+        control._nodesByHandle.Add(staleHandle, parent);
+        control.RecreateHandle();
+
+        Assert.Null(control.NodeFromHandle(staleHandle));
+        Assert.Same(parent, control.NodeFromHandle(parent.Handle));
+        Assert.Same(child, control.NodeFromHandle(child.Handle));
+        Assert.Same(child, control.SelectedNode);
+        control.Nodes.Clear();
+        Assert.Empty(control._nodesByHandle);
+    }
+
+    // Scenario: Clearing old mappings does not remove a handle created during the HandleCreated callback.
+    [WinFormsFact]
+    public void TreeView_HandleCreated_AddNode_PreservesNativeLookup()
+    {
+        using SubTreeView control = new();
+        TreeNode node = null;
+        nint callbackHandle = 0;
+        control.HandleCreated += (_, _) =>
+        {
+            node = control.Nodes.Add("created in event");
+            callbackHandle = node.Handle;
+        };
+
+        Assert.NotEqual(IntPtr.Zero, control.Handle);
+        Assert.NotEqual(IntPtr.Zero, callbackHandle);
+        Assert.Same(node, control.NodeFromHandle(callbackHandle));
+        Assert.Same(node, control.NodeFromHandle(node.Handle));
+    }
+
+    // Scenario: Raising HandleCreated on an existing window preserves lookups for its native items.
+    [WinFormsFact]
+    public void TreeView_OnHandleCreated_WithLiveHandle_PreservesNativeLookup()
+    {
+        using SubTreeView control = new();
+        TreeNode node = control.Nodes.Add("existing");
+        control.SelectedNode = node;
+        nint itemHandle = node.Handle;
+        control.HandleCreated += (_, _) =>
+        {
+            Assert.Same(node, control.NodeFromHandle(itemHandle));
+            Assert.Same(node, control.SelectedNode);
+        };
+
+        control.OnHandleCreated(EventArgs.Empty);
+        Assert.Same(node, control.NodeFromHandle(itemHandle));
+    }
+
     /*
     [WinFormsTheory]
     [NewAndDefaultData<EventArgs>]
@@ -7713,6 +7824,8 @@ public class TreeViewTests
         public new void OnHandleCreated(EventArgs e) => base.OnHandleCreated(e);
 
         public new void OnHandleDestroyed(EventArgs e) => base.OnHandleDestroyed(e);
+
+        public new void RecreateHandle() => base.RecreateHandle();
 
         public new void OnMouseHover(EventArgs e) => base.OnMouseHover(e);
 
