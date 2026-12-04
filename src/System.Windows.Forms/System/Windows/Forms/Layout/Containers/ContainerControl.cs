@@ -1385,9 +1385,8 @@ public class ContainerControl : ScrollableControl, IContainerControl
             if (AppContextSwitches.ScaleTopLevelFormMinMaxSizeForDpi)
             {
                 // AutoscaleFactor is not updated until after the OnFontChanged event is raised. For DPI
-                // autoscaling, the client-area-aware suggested bounds do not represent the scale for
-                // MinimumSize and MaximumSize, so use the DPI ratio directly unless a derived form
-                // customized the negotiated size.
+                // autoscaling, use the DPI ratio as a fallback; Form applies the client-area-aware
+                // conversion to each constraint while the default size negotiation is active.
                 bool useDpiScaleFactor = AutoScaleMode == AutoScaleMode.Dpi && !dpiScaledSizeWasCustomized;
                 float xScaleFactor = useDpiScaleFactor
                     ? (float)deviceDpiNew / deviceDpiOld

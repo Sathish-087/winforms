@@ -168,12 +168,56 @@ public partial class Form : ContainerControl
     // cached values to set the size matching the DPI on the Form instead of recalculating the size again. This help
     // preventing rounding error in size calculations with float DPI factor and rounding it to nearest integer.
     private Dictionary<int, Size>? _dpiFormSizes;
+    private DpiScaledSizeNegotiation? _dpiScaledSizeNegotiation;
     private bool _processingDpiChanged;
     private bool _inRecreateHandle;
 
     private TaskCompletionSource? _nonModalFormCompletion;
     private TaskCompletionSource<DialogResult>? _modalFormCompletion;
     private readonly Lock _lock = new();
+
+    /// <summary>
+    ///  Tracks the result of a DPI size query until the matching DPI change is applied.
+    /// </summary>
+    private sealed class DpiScaledSizeNegotiation
+    {
+        public DpiScaledSizeNegotiation(int deviceDpiOld, int deviceDpiNew, Size pendingSize, bool hasCustomSizeOverride)
+        {
+            DeviceDpiOld = deviceDpiOld;
+            DeviceDpiNew = deviceDpiNew;
+            PendingSize = pendingSize;
+            HasCustomSizeOverride = hasCustomSizeOverride;
+        }
+
+        public int DeviceDpiOld { get; }
+        public int DeviceDpiNew { get; }
+        public Size PendingSize { get; }
+        public bool HasCustomSizeOverride { get; }
+        public bool IsInProgress { get; set; } = true;
+        public bool IsProcessing { get; set; }
+        public bool IsApplying { get; set; }
+        public bool WasHandled { get; set; }
+        public Size NegotiatedSize { get; set; }
+        public Size? BaseCalculatedSize { get; set; }
+        public Size? ScaledClientSize { get; set; }
+        public bool IsDefaultDpiSize
+            => WasHandled && !HasCustomSizeOverride && BaseCalculatedSize == NegotiatedSize;
+
+        public void RecordBaseCalculatedSize(int deviceDpiOld, int deviceDpiNew, Size size, Size scaledClientSize)
+        {
+            if (IsInProgress && DeviceDpiOld == deviceDpiOld && DeviceDpiNew == deviceDpiNew)
+            {
+                BaseCalculatedSize = size;
+                ScaledClientSize = scaledClientSize;
+            }
+        }
+
+        public bool Matches(DpiChangedEventArgs e)
+            => !IsInProgress
+                && DeviceDpiOld == e.DeviceDpiOld
+                && DeviceDpiNew == e.DeviceDpiNew
+                && (!WasHandled || NegotiatedSize == e.SuggestedRectangle.Size);
+    }
 
     /// <summary>
     ///  Initializes a new instance of the <see cref="Form"/> class.
@@ -4014,6 +4058,13 @@ public partial class Form : ContainerControl
     private protected override void OnAutoScaleModeChanged()
     {
         base.OnAutoScaleModeChanged();
+        _dpiScaledSizeNegotiation = null;
+
+        if (AutoScaleMode == AutoScaleMode.Dpi)
+        {
+            _dpiFormSizes?.Clear();
+        }
+
         if (_formStateEx[s_formStateExSettingAutoScale] != 1)
         {
             // Obsolete code required here for backwards compat
@@ -4239,6 +4290,8 @@ public partial class Form : ContainerControl
     [EditorBrowsable(EditorBrowsableState.Advanced)]
     protected override void OnHandleDestroyed(EventArgs e)
     {
+        _dpiScaledSizeNegotiation = null;
+
 #if NET11_0_OR_GREATER
         ClearDeferredAppearanceCloakState();
 #endif
@@ -4517,21 +4570,36 @@ public partial class Form : ContainerControl
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Visible)]
     protected virtual void OnDpiChanged(DpiChangedEventArgs e)
     {
-        if (e.DeviceDpiNew != e.DeviceDpiOld)
+        DpiScaledSizeNegotiation? dpiScaledSizeNegotiation = _dpiScaledSizeNegotiation;
+        bool startedProcessingDpiScaledSizeNegotiation = dpiScaledSizeNegotiation is { IsProcessing: false }
+            && dpiScaledSizeNegotiation.Matches(e);
+        if (startedProcessingDpiScaledSizeNegotiation)
         {
-            CommonProperties.xClearAllPreferredSizeCaches(this);
-            OriginalDeviceDpiInternal = e.DeviceDpiOld;
+            // Keep the negotiation reachable so handle or autoscale changes can invalidate it during callbacks.
+            dpiScaledSizeNegotiation!.IsProcessing = true;
+        }
+        else
+        {
+            _dpiScaledSizeNegotiation = null;
+        }
 
-            // call any additional handlers
-            ((DpiChangedEventHandler?)Events[s_dpiChangedEvent])?.Invoke(this, e);
-
-            if (e.Cancel)
+        bool resetProcessingDpiChanged = false;
+        try
+        {
+            if (e.DeviceDpiNew != e.DeviceDpiOld)
             {
-                return;
-            }
+                CommonProperties.xClearAllPreferredSizeCaches(this);
+                OriginalDeviceDpiInternal = e.DeviceDpiOld;
 
-            try
-            {
+                // call any additional handlers
+                ((DpiChangedEventHandler?)Events[s_dpiChangedEvent])?.Invoke(this, e);
+
+                if (e.Cancel)
+                {
+                    return;
+                }
+
+                resetProcessingDpiChanged = true;
                 // Cache Form's size for the current and new DPI if not already done. We do this only
                 // for AutoScaleMode is Font. In other modes, Windows OS will compute Form's size.
                 if (AutoScaleMode == AutoScaleMode.Font)
@@ -4555,15 +4623,57 @@ public partial class Form : ContainerControl
                 }
 
                 UpdateWindowIcon(redrawFrame: true, dpi: e.DeviceDpiNew);
+                bool hasMatchingDpiScaledSizeNegotiation = startedProcessingDpiScaledSizeNegotiation
+                    && ReferenceEquals(_dpiScaledSizeNegotiation, dpiScaledSizeNegotiation)
+                    && AutoScaleMode == AutoScaleMode.Dpi
+                    && IsHandleCreated;
+                bool isDefaultDpiScaledSize = hasMatchingDpiScaledSizeNegotiation
+                    && dpiScaledSizeNegotiation is { IsDefaultDpiSize: true };
                 bool dpiScaledSizeWasCustomized = AutoScaleMode == AutoScaleMode.Dpi
-                    && e.SuggestedRectangle.Size != GetDpiScaledSize(e.DeviceDpiOld, e.DeviceDpiNew, Size);
+                    && (hasMatchingDpiScaledSizeNegotiation
+                        ? !isDefaultDpiScaledSize
+                        : e.SuggestedRectangle.Size != GetDpiScaledSize(e.DeviceDpiOld, e.DeviceDpiNew, Size));
+                bool applyDefaultDpiSize = isDefaultDpiScaledSize && WindowState == FormWindowState.Normal;
+                if (applyDefaultDpiSize)
+                {
+                    dpiScaledSizeNegotiation!.IsApplying = true;
+                }
+
                 ScaleContainerForDpi(
                     e.DeviceDpiNew,
                     e.DeviceDpiOld,
                     e.SuggestedRectangle,
                     dpiScaledSizeWasCustomized);
+
+                // Preserve size changes made while applying DPI scaling.
+                if (applyDefaultDpiSize
+                    && ReferenceEquals(_dpiScaledSizeNegotiation, dpiScaledSizeNegotiation)
+                    && AutoScaleMode == AutoScaleMode.Dpi
+                    && IsHandleCreated
+                    && WindowState == FormWindowState.Normal
+                    && Size == e.SuggestedRectangle.Size
+                    && dpiScaledSizeNegotiation?.ScaledClientSize is Size scaledClientSize
+                    && ClientSize != scaledClientSize)
+                {
+                    Size = GetWindowSizeForClientSize(scaledClientSize);
+                }
             }
-            finally
+        }
+        finally
+        {
+            if (dpiScaledSizeNegotiation is not null && startedProcessingDpiScaledSizeNegotiation)
+            {
+                dpiScaledSizeNegotiation.IsProcessing = false;
+                dpiScaledSizeNegotiation.IsApplying = false;
+            }
+
+            if (dpiScaledSizeNegotiation is not null
+                && ReferenceEquals(_dpiScaledSizeNegotiation, dpiScaledSizeNegotiation))
+            {
+                _dpiScaledSizeNegotiation = null;
+            }
+
+            if (resetProcessingDpiChanged)
             {
                 _processingDpiChanged = false;
             }
@@ -4608,7 +4718,15 @@ public partial class Form : ContainerControl
         // Scale the client area by the DPI ratio and let Windows scale the non-client area.
         if (AutoScaleMode == AutoScaleMode.Dpi)
         {
-            desiredSize = GetDpiScaledSize(deviceDpiOld, deviceDpiNew, desiredSize);
+            Size sizeToScale = _dpiScaledSizeNegotiation is { IsInProgress: true } negotiation
+                ? negotiation.PendingSize
+                : desiredSize;
+            desiredSize = GetDpiScaledSize(deviceDpiOld, deviceDpiNew, sizeToScale, out Size scaledClientSize);
+            _dpiScaledSizeNegotiation?.RecordBaseCalculatedSize(
+                deviceDpiOld,
+                deviceDpiNew,
+                desiredSize,
+                scaledClientSize);
             return true;
         }
 
@@ -4659,6 +4777,44 @@ public partial class Form : ContainerControl
     }
 
     private Size GetDpiScaledSize(int deviceDpiOld, int deviceDpiNew, Size desiredSize)
+        => GetDpiScaledSize(deviceDpiOld, deviceDpiNew, desiredSize, out _);
+
+    private bool HasCustomDpiScaledSizeOverride
+    {
+        get
+        {
+            System.Reflection.MethodInfo? method = GetType().GetMethod(
+                nameof(OnGetDpiScaledSize),
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic,
+                binder: null,
+                types: [typeof(int), typeof(int), typeof(Size).MakeByRefType()],
+                modifiers: null);
+            return method is not null
+                && method.IsVirtual
+                && method.DeclaringType != typeof(Form)
+                && method.GetBaseDefinition().DeclaringType == typeof(Form);
+        }
+    }
+
+    private Size GetWindowSizeForClientSize(Size clientSize)
+    {
+        Size windowSize = SizeFromClientSizeInternal(clientSize);
+        WINDOW_STYLE style = (WINDOW_STYLE)CreateParams.Style;
+
+        if ((style & WINDOW_STYLE.WS_VSCROLL) != 0)
+        {
+            windowSize.Width += SystemInformation.GetVerticalScrollBarWidthForDpi(DeviceDpiInternal);
+        }
+
+        if ((style & WINDOW_STYLE.WS_HSCROLL) != 0)
+        {
+            windowSize.Height += SystemInformation.GetHorizontalScrollBarHeightForDpi(DeviceDpiInternal);
+        }
+
+        return windowSize;
+    }
+
+    private Size GetDpiScaledSize(int deviceDpiOld, int deviceDpiNew, Size desiredSize, out Size scaledClientSize)
     {
         CreateParams dpiCreateParams = CreateParams;
         RECT dpiAdornmentAtOldDpi = default;
@@ -4678,30 +4834,31 @@ public partial class Form : ContainerControl
             dpiAdornmentAtNewDpi = dpiAdornmentAtOldDpi;
         }
 
-        int oldDpiVerticalScrollBarWidth = VScroll
+        bool hasVerticalScrollBar = (dpiStyle & WINDOW_STYLE.WS_VSCROLL) != 0;
+        bool hasHorizontalScrollBar = (dpiStyle & WINDOW_STYLE.WS_HSCROLL) != 0;
+        int oldDpiVerticalScrollBarWidth = hasVerticalScrollBar
             ? SystemInformation.GetVerticalScrollBarWidthForDpi(deviceDpiOld)
             : 0;
-        int oldDpiHorizontalScrollBarHeight = HScroll
+        int oldDpiHorizontalScrollBarHeight = hasHorizontalScrollBar
             ? SystemInformation.GetHorizontalScrollBarHeightForDpi(deviceDpiOld)
             : 0;
-        int newDpiVerticalScrollBarWidth = VScroll
+        int newDpiVerticalScrollBarWidth = hasVerticalScrollBar
             ? SystemInformation.GetVerticalScrollBarWidthForDpi(deviceDpiNew)
             : 0;
-        int newDpiHorizontalScrollBarHeight = HScroll
+        int newDpiHorizontalScrollBarHeight = hasHorizontalScrollBar
             ? SystemInformation.GetHorizontalScrollBarHeightForDpi(deviceDpiNew)
             : 0;
 
         int dpiClientWidth = desiredSize.Width - dpiAdornmentAtOldDpi.Width - oldDpiVerticalScrollBarWidth;
         int dpiClientHeight = desiredSize.Height - dpiAdornmentAtOldDpi.Height - oldDpiHorizontalScrollBarHeight;
         double dpiScaleFactor = (double)deviceDpiNew / deviceDpiOld;
+        scaledClientSize = new Size(
+            Math.Max(0, (int)Math.Round(dpiClientWidth * dpiScaleFactor)),
+            Math.Max(0, (int)Math.Round(dpiClientHeight * dpiScaleFactor)));
 
         return new Size(
-            (int)Math.Round(dpiClientWidth * dpiScaleFactor)
-                + dpiAdornmentAtNewDpi.Width
-                + newDpiVerticalScrollBarWidth,
-            (int)Math.Round(dpiClientHeight * dpiScaleFactor)
-                + dpiAdornmentAtNewDpi.Height
-                + newDpiHorizontalScrollBarHeight);
+            scaledClientSize.Width + dpiAdornmentAtNewDpi.Width + newDpiVerticalScrollBarWidth,
+            scaledClientSize.Height + dpiAdornmentAtNewDpi.Height + newDpiHorizontalScrollBarHeight);
     }
 
     /// <summary>
@@ -4718,22 +4875,76 @@ public partial class Form : ContainerControl
     {
         DefWndProc(ref m);
 
+        int deviceDpiNew = m.WParamInternal.LOWORD;
         SIZE* size = (SIZE*)m.LParamInternal;
-        Size desiredSize = new(size->cx, size->cy);
-        if (_dpiFormSizes is not null
-            && _dpiFormSizes.TryGetValue(m.WParamInternal.LOWORD, out Size cachedSize))
+        Size pendingSize = new(size->cx, size->cy);
+        DpiScaledSizeNegotiation? previousNegotiation = _dpiScaledSizeNegotiation is { } activeNegotiation
+            && (activeNegotiation.IsInProgress || activeNegotiation.IsProcessing || activeNegotiation.IsApplying)
+                ? activeNegotiation
+                : null;
+        DpiScaledSizeNegotiation? negotiation = AutoScaleMode == AutoScaleMode.Dpi
+            ? new DpiScaledSizeNegotiation(
+                DeviceDpiInternal,
+                deviceDpiNew,
+                pendingSize,
+                HasCustomDpiScaledSizeOverride)
+            : null;
+
+        if (negotiation is not null)
         {
-            desiredSize = cachedSize;
+            _dpiScaledSizeNegotiation = negotiation;
         }
-        else if (!OnGetDpiScaledSize(DeviceDpiInternal, m.WParamInternal.LOWORD, ref desiredSize))
+        else if (previousNegotiation is null)
         {
-            m.ResultInternal = (LRESULT)0;
-            return;
+            _dpiScaledSizeNegotiation = null;
         }
 
-        size->cx = desiredSize.Width;
-        size->cy = desiredSize.Height;
-        m.ResultInternal = (LRESULT)1;
+        bool completed = false;
+        try
+        {
+            Size desiredSize = default;
+            bool wasHandled;
+            if (_dpiFormSizes is not null
+                && _dpiFormSizes.TryGetValue(deviceDpiNew, out Size cachedSize))
+            {
+                desiredSize = cachedSize;
+                wasHandled = true;
+            }
+            else
+            {
+                wasHandled = OnGetDpiScaledSize(DeviceDpiInternal, deviceDpiNew, ref desiredSize);
+            }
+
+            if (negotiation is not null && ReferenceEquals(_dpiScaledSizeNegotiation, negotiation))
+            {
+                negotiation.WasHandled = wasHandled;
+                negotiation.NegotiatedSize = desiredSize;
+                negotiation.IsInProgress = false;
+            }
+
+            if (!wasHandled)
+            {
+                m.ResultInternal = (LRESULT)0;
+                completed = true;
+                return;
+            }
+
+            size->cx = desiredSize.Width;
+            size->cy = desiredSize.Height;
+            m.ResultInternal = (LRESULT)1;
+            completed = true;
+        }
+        finally
+        {
+            if (negotiation is not null && ReferenceEquals(_dpiScaledSizeNegotiation, negotiation))
+            {
+                _dpiScaledSizeNegotiation = previousNegotiation;
+                if (completed && previousNegotiation is null && IsHandleCreated && AutoScaleMode == AutoScaleMode.Dpi)
+                {
+                    _dpiScaledSizeNegotiation = negotiation;
+                }
+            }
+        }
     }
 
     [EditorBrowsable(EditorBrowsableState.Advanced)]
@@ -5309,16 +5520,47 @@ public partial class Form : ContainerControl
         base.ScaleMinMaxSize(xScaleFactor, yScaleFactor, updateContainerSize);
         if (WindowState == FormWindowState.Normal)
         {
+            DpiScaledSizeNegotiation? dpiScaledSizeNegotiation = _dpiScaledSizeNegotiation;
+            bool useClientAreaScaling = !updateContainerSize
+                && AutoScaleMode == AutoScaleMode.Dpi
+                && dpiScaledSizeNegotiation is { IsApplying: true, IsDefaultDpiSize: true };
             Size minSize = MinimumSize;
             Size maxSize = MaximumSize;
             if (!minSize.IsEmpty)
             {
-                UpdateMinimumSize(ScaleSize(minSize, xScaleFactor, yScaleFactor), updateContainerSize);
+                Size scaledMinimumSize = useClientAreaScaling && dpiScaledSizeNegotiation is not null
+                    ? GetDpiScaledSize(
+                        dpiScaledSizeNegotiation.DeviceDpiOld,
+                        dpiScaledSizeNegotiation.DeviceDpiNew,
+                        minSize)
+                    : ScaleSize(minSize, xScaleFactor, yScaleFactor);
+                if (useClientAreaScaling)
+                {
+                    scaledMinimumSize.Width = minSize.Width == 0 ? 0 : scaledMinimumSize.Width;
+                    scaledMinimumSize.Height = minSize.Height == 0 ? 0 : scaledMinimumSize.Height;
+                }
+
+                UpdateMinimumSize(scaledMinimumSize, updateContainerSize);
             }
 
             if (!maxSize.IsEmpty)
             {
-                UpdateMaximumSize(ScaleSize(maxSize, xScaleFactor, yScaleFactor), updateContainerSize);
+                useClientAreaScaling = useClientAreaScaling
+                    && ReferenceEquals(_dpiScaledSizeNegotiation, dpiScaledSizeNegotiation)
+                    && AutoScaleMode == AutoScaleMode.Dpi;
+                Size scaledMaximumSize = useClientAreaScaling && dpiScaledSizeNegotiation is not null
+                    ? GetDpiScaledSize(
+                        dpiScaledSizeNegotiation.DeviceDpiOld,
+                        dpiScaledSizeNegotiation.DeviceDpiNew,
+                        maxSize)
+                    : ScaleSize(maxSize, xScaleFactor, yScaleFactor);
+                if (useClientAreaScaling)
+                {
+                    scaledMaximumSize.Width = maxSize.Width == 0 ? 0 : scaledMaximumSize.Width;
+                    scaledMaximumSize.Height = maxSize.Height == 0 ? 0 : scaledMaximumSize.Height;
+                }
+
+                UpdateMaximumSize(scaledMaximumSize, updateContainerSize);
             }
         }
     }

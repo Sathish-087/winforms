@@ -2,6 +2,7 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using Windows.Win32.UI.HiDpi;
+using Windows.Win32.UI.WindowsAndMessaging;
 
 namespace System.Windows.Forms.UITests.Dpi;
 
@@ -90,7 +91,7 @@ public class FormDpiTests : ControlTestBase
         {
             var minSize = new Drawing.Size(100, 100);
             var maxSize = new Drawing.Size(500, 500);
-            using Form form = new();
+            using DpiTestForm form = new();
             form.MinimumSize = minSize;
             form.MaximumSize = maxSize;
             form.AutoScaleMode = AutoScaleMode.Dpi;
@@ -100,13 +101,8 @@ public class FormDpiTests : ControlTestBase
             Drawing.Size initialMaximumSize = form.MaximumSize;
 
             DpiMessageHelper.TriggerDpiMessage(PInvokeCore.WM_DPICHANGED, form, newDpi);
-            float factor = (float)newDpi / oldDpi;
-            Drawing.Size expectedMinimumSize = new(
-                (int)Math.Round(initialMinimumSize.Width * factor),
-                (int)Math.Round(initialMinimumSize.Height * factor));
-            Drawing.Size expectedMaximumSize = new(
-                (int)Math.Round(initialMaximumSize.Width * factor),
-                (int)Math.Round(initialMaximumSize.Height * factor));
+            Drawing.Size expectedMinimumSize = ScaleWindowSizeForDpi(form, initialMinimumSize, oldDpi, newDpi);
+            Drawing.Size expectedMaximumSize = ScaleWindowSizeForDpi(form, initialMaximumSize, oldDpi, newDpi);
 
             Assert.Equal(expectedMinimumSize, form.MinimumSize);
             Assert.Equal(expectedMaximumSize, form.MaximumSize);
@@ -169,20 +165,27 @@ public class FormDpiTests : ControlTestBase
         typeof(ScaleHelper).TestAccessor.Dynamic.InitializeStatics();
         try
         {
-            using Form form = new();
+            using DpiTestForm form = new();
             form.AutoScaleMode = AutoScaleMode.Font;
             form.Show();
             Drawing.Size initialSize = form.Size;
             DpiMessageHelper.TriggerDpiMessage(PInvokeCore.WM_DPICHANGED, form, newDpi);
             Drawing.Size nonLinearSize = form.Size;
             Assert.NotEqual(initialSize, nonLinearSize);
+            float linearFactor = (float)newDpi / ScaleHelper.OneHundredPercentLogicalDpi;
+            Drawing.Size linearSize = Scale(initialSize, linearFactor, linearFactor);
+            Assert.NotEqual(linearSize, nonLinearSize);
 
             // Rollback to 96 Dpi, and change AutoScaleMode to check with linear size
             DpiMessageHelper.TriggerDpiMessage(PInvokeCore.WM_DPICHANGED, form, ScaleHelper.OneHundredPercentLogicalDpi);
             form.AutoScaleMode = AutoScaleMode.Dpi;
 
+            Drawing.Size expectedSize = ScaleWindowSizeForDpi(form, form.Size, form.DeviceDpi, newDpi);
             DpiMessageHelper.TriggerDpiMessage(PInvokeCore.WM_DPICHANGED, form, newDpi);
-            Assert.NotEqual(initialSize, form.Size);
+            Assert.Equal(expectedSize, form.Size);
+            // Synthetic DPI messages do not move the HWND to a monitor with the requested DPI.
+            PInvokeCore.GetClientRect(form, out RECT clientRect);
+            Assert.Equal(new Drawing.Size(clientRect.Width, clientRect.Height), form.ClientSize);
             form.Close();
         }
         finally
@@ -280,9 +283,42 @@ public class FormDpiTests : ControlTestBase
         }
     }
 
+    private static Drawing.Size Scale(Drawing.Size size, float xScaleFactor, float yScaleFactor)
+        => new(
+            (int)Math.Round(size.Width * xScaleFactor),
+            (int)Math.Round(size.Height * yScaleFactor));
+
+    private static Drawing.Size ScaleWindowSizeForDpi(DpiTestForm form, Drawing.Size size, int oldDpi, int newDpi)
+    {
+        CreateParams createParams = form.GetCreateParams();
+        RECT oldAdornment = default;
+        RECT newAdornment = default;
+        PInvoke.AdjustWindowRectExForDpi(
+            ref oldAdornment,
+            (WINDOW_STYLE)createParams.Style,
+            bMenu: false,
+            (WINDOW_EX_STYLE)createParams.ExStyle,
+            (uint)oldDpi);
+        PInvoke.AdjustWindowRectExForDpi(
+            ref newAdornment,
+            (WINDOW_STYLE)createParams.Style,
+            bMenu: false,
+            (WINDOW_EX_STYLE)createParams.ExStyle,
+            (uint)newDpi);
+
+        return new Drawing.Size(
+            (int)Math.Round((size.Width - oldAdornment.Width) * (double)newDpi / oldDpi) + newAdornment.Width,
+            (int)Math.Round((size.Height - oldAdornment.Height) * (double)newDpi / oldDpi) + newAdornment.Height);
+    }
+
     private sealed class DpiOverrideForm : Form
     {
         protected override bool OnGetDpiScaledSize(int deviceDpiOld, int deviceDpiNew, ref Drawing.Size desiredSize)
             => false;
+    }
+
+    private sealed class DpiTestForm : Form
+    {
+        public CreateParams GetCreateParams() => CreateParams;
     }
 }
