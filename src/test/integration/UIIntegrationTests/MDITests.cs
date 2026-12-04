@@ -2,6 +2,8 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Drawing;
+using System.Windows.Forms.Layout;
+using System.Windows.Forms.UITests.Dpi;
 using Windows.Win32.UI.HiDpi;
 
 namespace System.Windows.Forms.UITests;
@@ -135,16 +137,16 @@ public class MDITests : ControlTestBase
                 Bounds = new Rectangle(10, 10, 80, 30)
             };
             container.Controls.Add(button);
-            container.AutoScaleDimensions = container.CurrentAutoScaleDimensions;
             childForm.Controls.Add(container);
+            container.AutoScaleDimensions = container.CurrentAutoScaleDimensions;
             childForm.AutoScaleDimensions = childForm.CurrentAutoScaleDimensions;
             childForm.Show();
             childForm.Font = parentFont;
             Assert.False(container.IsHandleCreated);
 
-            Size containerSize = Size.Empty;
-            Size buttonSize = Size.Empty;
-            SizeF dimensions = SizeF.Empty;
+            Size initialContainerSize = container.Size;
+            Size initialButtonSize = button.Size;
+            SizeF initialDimensions = container.AutoScaleDimensions;
             if (changeFontInHandleCreated)
             {
                 container.HandleCreated += (_, _) => ChangeFont();
@@ -158,22 +160,23 @@ public class MDITests : ControlTestBase
             }
 
             SizeF factor = new(
-                container.CurrentAutoScaleDimensions.Width / dimensions.Width,
-                container.CurrentAutoScaleDimensions.Height / dimensions.Height);
+                container.CurrentAutoScaleDimensions.Width / initialDimensions.Width,
+                container.CurrentAutoScaleDimensions.Height / initialDimensions.Height);
             Assert.Equal(
-                Size.Round(new SizeF(containerSize.Width * factor.Width, containerSize.Height * factor.Height)),
+                Size.Round(new SizeF(
+                    initialContainerSize.Width * factor.Width,
+                    initialContainerSize.Height * factor.Height)),
                 container.Size);
             Assert.Equal(
-                Size.Round(new SizeF(buttonSize.Width * factor.Width, buttonSize.Height * factor.Height)),
+                Size.Round(new SizeF(
+                    initialButtonSize.Width * factor.Width,
+                    initialButtonSize.Height * factor.Height)),
                 button.Size);
 
             return Task.CompletedTask;
 
             void ChangeFont()
             {
-                containerSize = container.Size;
-                buttonSize = button.Size;
-                dimensions = container.CurrentAutoScaleDimensions;
                 container.Font = laterFont;
             }
         });
@@ -237,6 +240,12 @@ public class MDITests : ControlTestBase
             Assert.Equal(createHandle, container.IsHandleCreated);
             Size containerSizeBeforeFontChange = container.Size;
 
+            if (autoScaleMode == AutoScaleMode.Font && !createHandle)
+            {
+                // A stale child DPI must not make an ordinary parent-font change look like DPI scaling.
+                container.DeviceDpiInternal = parentForm.DeviceDpi + 1;
+            }
+
             parentForm.Font = parentFont;
 
             bool shouldScale = autoScaleMode == AutoScaleMode.Inherit
@@ -248,6 +257,86 @@ public class MDITests : ControlTestBase
 
             return Task.CompletedTask;
         });
+    }
+
+    [WinFormsTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MDIForm_DpiChange_ScalesHandlelessContainerNestedInPanel(bool anchorLayoutV2)
+    {
+        if (!PlatformDetection.IsWindows10Version1803OrGreater)
+        {
+            return;
+        }
+
+        DPI_AWARENESS_CONTEXT originalAwarenessContext = PInvoke.SetThreadDpiAwarenessContextInternal(DPI_AWARENESS_CONTEXT.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        typeof(ScaleHelper).TestAccessor.Dynamic.InitializeStatics();
+        try
+        {
+            using AnchorLayoutV2Scope scope = new(enable: anchorLayoutV2);
+            using Form form = new()
+            {
+                AutoScaleMode = AutoScaleMode.Font,
+                ClientSize = new Size(400, 300)
+            };
+            using Panel panel = new()
+            {
+                Bounds = new Rectangle(10, 10, 360, 260)
+            };
+            using UserControl container = new()
+            {
+                AutoScaleMode = AutoScaleMode.Font,
+                Bounds = new Rectangle(20, 20, 200, 120),
+                Visible = false
+            };
+            using Button button = new()
+            {
+                Bounds = new Rectangle(10, 10, 80, 30)
+            };
+
+            container.Controls.Add(button);
+            panel.Controls.Add(container);
+            form.Controls.Add(panel);
+            form.AutoScaleDimensions = form.CurrentAutoScaleDimensions;
+            container.AutoScaleDimensions = container.CurrentAutoScaleDimensions;
+            form.Show();
+
+            Assert.False(container.IsHandleCreated);
+            int initialDpi = form.DeviceDpi;
+            Rectangle initialContainerBounds = container.Bounds;
+            Rectangle initialButtonBounds = button.Bounds;
+            int targetDpi = initialDpi == ScaleHelper.OneHundredPercentLogicalDpi
+                ? ScaleHelper.OneHundredPercentLogicalDpi * 3 / 2
+                : ScaleHelper.OneHundredPercentLogicalDpi;
+
+            DpiMessageHelper.TriggerDpiMessage(PInvokeCore.WM_DPICHANGED_BEFOREPARENT, panel, targetDpi);
+            DpiMessageHelper.TriggerDpiMessage(PInvokeCore.WM_DPICHANGED, form, targetDpi);
+            DpiMessageHelper.TriggerDpiMessage(PInvokeCore.WM_DPICHANGED_AFTERPARENT, panel, targetDpi);
+
+            Assert.Equal(targetDpi, form.DeviceDpi);
+            Assert.NotEqual(initialContainerBounds, container.Bounds);
+            Assert.True(
+                initialButtonBounds != button.Bounds,
+                $"Button={button.Bounds}, Container={container.Bounds}, FormDpi={form.DeviceDpi}, "
+                    + $"PanelDpi={panel.DeviceDpiInternal}, ContainerDpi={container.DeviceDpiInternal}, "
+                    + $"FormFont={form.Font.Size}, ContainerFont={container.Font.Size}, "
+                    + $"AutoScaleDimensions={container.AutoScaleDimensions}, "
+                    + $"CurrentAutoScaleDimensions={container.CurrentAutoScaleDimensions}, "
+                    + $"ButtonRequiredScaling={button.RequiredScaling}, "
+                    + $"ButtonRequiredScalingEnabled={button.RequiredScalingEnabled}.");
+            Assert.False(container.IsHandleCreated);
+
+            DpiMessageHelper.TriggerDpiMessage(PInvokeCore.WM_DPICHANGED_BEFOREPARENT, panel, initialDpi);
+            DpiMessageHelper.TriggerDpiMessage(PInvokeCore.WM_DPICHANGED, form, initialDpi);
+            DpiMessageHelper.TriggerDpiMessage(PInvokeCore.WM_DPICHANGED_AFTERPARENT, panel, initialDpi);
+            Assert.Equal(initialContainerBounds, container.Bounds);
+            Assert.Equal(initialButtonBounds, button.Bounds);
+        }
+        finally
+        {
+            PInvoke.SetThreadDpiAwarenessContextInternal(originalAwarenessContext);
+            typeof(ScaleHelper).TestAccessor.Dynamic.InitializeStatics();
+        }
     }
 
     [WinFormsFact]
@@ -364,14 +453,20 @@ public class MDITests : ControlTestBase
             {
                 IsMdiContainer = true,
                 AutoScaleMode = AutoScaleMode.Font,
-                ClientSize = new Size(640, 480)
+                ClientSize = new Size(915, 681)
             };
             form.Show();
+            int initialDpi = form.DeviceDpi;
+            using Form firstChild = CreateDpiChildForm();
+            firstChild.MdiParent = form;
+            firstChild.WindowState = FormWindowState.Maximized;
+            firstChild.Show();
+
             bool foundDifferentDpi = false;
             foreach (Screen screen in Screen.AllScreens)
             {
                 form.Location = new Point(screen.WorkingArea.Left + 50, screen.WorkingArea.Top + 50);
-                if ((int)PInvoke.GetDpiForWindow(form) != ScaleHelper.InitialSystemDpi)
+                if (form.DeviceDpi != initialDpi)
                 {
                     foundDifferentDpi = true;
                     break;
@@ -380,38 +475,42 @@ public class MDITests : ControlTestBase
 
             Assert.SkipWhen(!foundDifferentDpi, "Requires monitors with different DPI settings.");
             Assert.Equal((int)PInvoke.GetDpiForWindow(form), form.DeviceDpi);
+            form.Width += 100;
 
-            using Form firstChild = CreateDpiChildForm();
-            firstChild.MdiParent = form;
-            firstChild.Show();
-            AssertChildScaled(firstChild);
             firstChild.Close();
 
             using Form reopenedChild = CreateDpiChildForm();
             reopenedChild.MdiParent = form;
-            Assert.False(reopenedChild.Controls["customControl"]!.IsHandleCreated);
-            Assert.NotEqual(form.DeviceDpi, reopenedChild.Controls["customControl"]!.DeviceDpi);
+            reopenedChild.WindowState = FormWindowState.Maximized;
+            DpiRescalingUserControl customControl =
+                (DpiRescalingUserControl)reopenedChild.Controls["customControl"]!;
+            Assert.False(customControl.IsHandleCreated);
+            int initialCustomControlDpi = customControl.DeviceDpi;
+            Assert.NotEqual(form.DeviceDpi, initialCustomControlDpi);
             reopenedChild.Show();
             AssertChildScaled(reopenedChild);
+            Assert.Contains((initialCustomControlDpi, form.DeviceDpi), customControl.DpiRescaleCalls);
 
             void AssertChildScaled(Form child)
             {
                 Control customControl = child.Controls["customControl"]!;
                 Control pictureBox = child.Controls["pictureBox"]!;
-                SizeF factor = new(
-                    child.CurrentAutoScaleDimensions.Width / 7F,
-                    child.CurrentAutoScaleDimensions.Height / 15F);
-                Size expectedSize = Size.Round(new SizeF(100 * factor.Width, 60 * factor.Height));
+                Control listView = child.Controls["listView"]!;
 
                 Assert.Equal(form.DeviceDpi, (int)PInvoke.GetDpiForWindow(child));
                 Assert.Equal(form.DeviceDpi, customControl.DeviceDpi);
-                Assert.NotEqual(new Size(100, 60), pictureBox.Size);
-                Assert.Equal(expectedSize, pictureBox.Size);
-                Assert.Equal(expectedSize, customControl.Size);
+                Assert.Equal(pictureBox.Size, customControl.Size);
+                Assert.Equal(pictureBox.Left, customControl.Left);
                 Assert.Equal(pictureBox.Right, customControl.Right);
-                Assert.Equal(
-                    Size.Round(new SizeF(40 * factor.Width, 20 * factor.Height)),
-                    customControl.Controls[0].Size);
+                Assert.True(
+                    listView.Right < customControl.Left,
+                    $"ListView={listView.Bounds}, custom={customControl.Bounds}, picture={pictureBox.Bounds}, "
+                        + $"client={child.ClientSize}, form DPI={child.DeviceDpi}, custom DPI={customControl.DeviceDpi}, "
+                        + $"list anchor right={DefaultLayout.GetAnchorInfo(listView)?.Right}, "
+                        + $"custom anchor right={DefaultLayout.GetAnchorInfo(customControl)?.Right}, "
+                        + $"list required scaling={listView.RequiredScaling}, "
+                        + $"custom required scaling={customControl.RequiredScaling}.");
+                Assert.True(child.ClientRectangle.Contains(listView.Bounds));
             }
         }
         finally
@@ -437,32 +536,55 @@ public class MDITests : ControlTestBase
 
     private static Form CreateDpiChildForm()
     {
-        Form childForm = new()
+        Form childForm = new();
+        childForm.SuspendLayout();
+        childForm.AutoScaleDimensions = new SizeF(7F, 15F);
+        childForm.AutoScaleMode = AutoScaleMode.Font;
+        childForm.ClientSize = new Size(902, 393);
+
+        DpiRescalingUserControl customControl = new();
+        customControl.SuspendLayout();
+        customControl.AutoScaleDimensions = new SizeF(7F, 15F);
+        customControl.AutoScaleMode = AutoScaleMode.Font;
+        customControl.BorderStyle = BorderStyle.FixedSingle;
+        customControl.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        customControl.Bounds = new Rectangle(796, 217, 100, 59);
+        customControl.Name = "customControl";
+        customControl.Controls.Add(new PictureBox
         {
-            AutoScaleDimensions = new SizeF(7F, 15F),
-            AutoScaleMode = AutoScaleMode.Font,
-            ClientSize = new Size(400, 300)
-        };
-        UserControl customControl = new()
-        {
-            AutoScaleDimensions = new SizeF(7F, 15F),
-            AutoScaleMode = AutoScaleMode.Font,
-            Anchor = AnchorStyles.Top | AnchorStyles.Right,
-            Bounds = new Rectangle(280, 40, 100, 60),
-            Name = "customControl"
-        };
+            Dock = DockStyle.Fill
+        });
+        customControl.ResumeLayout(performLayout: false);
+        customControl.PerformLayout();
+
         PictureBox pictureBox = new()
         {
+            BorderStyle = BorderStyle.FixedSingle,
             Anchor = AnchorStyles.Top | AnchorStyles.Right,
-            Bounds = new Rectangle(280, 120, 100, 60),
+            Bounds = new Rectangle(796, 305, 100, 59),
             Name = "pictureBox"
         };
-        customControl.Controls.Add(new Button
+        childForm.Controls.Add(new ListView
         {
-            Bounds = new Rectangle(10, 10, 40, 20)
+            Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
+            Bounds = new Rectangle(9, 98, 770, 265),
+            Name = "listView"
         });
         childForm.Controls.Add(pictureBox);
         childForm.Controls.Add(customControl);
+        childForm.ResumeLayout(performLayout: false);
+        childForm.PerformLayout();
         return childForm;
+    }
+
+    private sealed class DpiRescalingUserControl : UserControl
+    {
+        public List<(int OldDpi, int NewDpi)> DpiRescaleCalls { get; } = [];
+
+        protected override void RescaleConstantsForDpi(int deviceDpiOld, int deviceDpiNew)
+        {
+            DpiRescaleCalls.Add((deviceDpiOld, deviceDpiNew));
+            base.RescaleConstantsForDpi(deviceDpiOld, deviceDpiNew);
+        }
     }
 }

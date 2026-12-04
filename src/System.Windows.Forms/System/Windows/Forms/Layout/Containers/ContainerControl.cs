@@ -44,6 +44,7 @@ public class ContainerControl : ScrollableControl, IContainerControl
     /// </summary>
     private bool _isScaledByDpiChangedEvent;
     private int _dpiChangeVersion;
+    internal bool IsDpiScalingInProgress { get; set; }
 
     private BitVector32 _state;
 
@@ -85,6 +86,8 @@ public class ContainerControl : ScrollableControl, IContainerControl
     internal SizeF _currentAutoScaleFactor = new(1F, 1F);
 
     internal bool BoundsScaledByParent { get; set; }
+
+    internal int? PendingDpiRescaleOldDpi { get; set; }
 
     /// <summary>
     ///  Initializes a new instance of the <see cref="ContainerControl"/> class.
@@ -858,9 +861,13 @@ public class ContainerControl : ScrollableControl, IContainerControl
             // to scale in Dpi mode (during WM_DPICHANGED event).
             // This may require scaling/relayout of the form. AutoScaleFactor will take
             // AutoScaleMode into account while scaling the controls.
-            if (AutoScaleMode != AutoScaleMode.None && IsHandleCreated)
+            if (AutoScaleMode != AutoScaleMode.None)
             {
                 _currentAutoScaleDimensions = SizeF.Empty;
+            }
+
+            if (AutoScaleMode != AutoScaleMode.None && IsHandleCreated)
+            {
                 _currentAutoScaleFactor = AutoScaleFactor;
 
                 // If the font changes and we are going to autoscale
@@ -925,6 +932,7 @@ public class ContainerControl : ScrollableControl, IContainerControl
     protected override void OnParentChanged(EventArgs e)
     {
         BoundsScaledByParent = false;
+        PendingDpiRescaleOldDpi = null;
         _state[s_stateParentChanged] = !RequiredScalingEnabled;
         base.OnParentChanged(e);
     }
@@ -1075,6 +1083,16 @@ public class ContainerControl : ScrollableControl, IContainerControl
     /// </summary>
     internal override void Scale(SizeF includedFactor, SizeF excludedFactor, Control requestingControl, bool causedByFontChanged = false)
     {
+        bool scaleHandlelessContainerForDpi = causedByFontChanged
+            && !IsHandleCreated
+            && BoundsScaledByParent
+            && AutoScaleMode == AutoScaleMode.Font;
+
+        if (scaleHandlelessContainerForDpi)
+        {
+            _currentAutoScaleDimensions = SizeF.Empty;
+        }
+
         bool skipScalingByParent = causedByFontChanged
             && requestingControl == this
             && GetState(States.CreatingHandle)
@@ -1162,6 +1180,11 @@ public class ContainerControl : ScrollableControl, IContainerControl
                 if (!_doNotScaleChildren)
                 {
                     ScaleChildControls(childIncludedFactor, ourExcludedFactor, requestingControl, causedByFontChanged);
+                }
+
+                if (scaleHandlelessContainerForDpi)
+                {
+                    _autoScaleDimensions = CurrentAutoScaleDimensions;
                 }
             }
         }
@@ -1397,6 +1420,8 @@ public class ContainerControl : ScrollableControl, IContainerControl
     internal void ScaleContainerForDpi(int deviceDpiNew, int deviceDpiOld, Rectangle suggestedRectangle)
     {
         int dpiChangeVersion = ++_dpiChangeVersion;
+        bool wasDpiScalingInProgress = IsDpiScalingInProgress;
+        bool wasScaledByDpiChangedEvent = _isScaledByDpiChangedEvent;
         CommonProperties.xClearAllPreferredSizeCaches(this);
         SuspendAllLayout(this);
         try
@@ -1424,19 +1449,8 @@ public class ContainerControl : ScrollableControl, IContainerControl
             Font fontForDpi = GetScaledFont(Font, deviceDpiNew, deviceDpiOld);
             ScaledControlFont = fontForDpi;
 
-            if (IsHandleCreated)
-            {
-                PInvoke.SetWindowPos(
-                    this,
-                    HWND.HWND_TOP,
-                    suggestedRectangle.X,
-                    suggestedRectangle.Y,
-                    suggestedRectangle.Width,
-                    suggestedRectangle.Height,
-                    SET_WINDOW_POS_FLAGS.SWP_NOZORDER | SET_WINDOW_POS_FLAGS.SWP_NOACTIVATE);
-            }
-
-            if (dpiChangeVersion == _dpiChangeVersion)
+            IsDpiScalingInProgress = true;
+            try
             {
                 if (IsFontSet())
                 {
@@ -1450,12 +1464,34 @@ public class ContainerControl : ScrollableControl, IContainerControl
                     }
                 }
             }
+            finally
+            {
+                IsDpiScalingInProgress = wasDpiScalingInProgress;
+            }
+
+            if (IsHandleCreated && dpiChangeVersion == _dpiChangeVersion)
+            {
+                PInvoke.SetWindowPos(
+                    this,
+                    HWND.HWND_TOP,
+                    suggestedRectangle.X,
+                    suggestedRectangle.Y,
+                    suggestedRectangle.Width,
+                    suggestedRectangle.Height,
+                    SET_WINDOW_POS_FLAGS.SWP_NOZORDER | SET_WINDOW_POS_FLAGS.SWP_NOACTIVATE);
+            }
         }
         finally
         {
-            // We want to perform layout for dpi-changed high Dpi improvements - setting the second parameter to 'true'
-            ResumeAllLayout(this, true);
-            _isScaledByDpiChangedEvent = false;
+            try
+            {
+                // We want to perform layout for dpi-changed high Dpi improvements - setting the second parameter to 'true'
+                ResumeAllLayout(this, true);
+            }
+            finally
+            {
+                _isScaledByDpiChangedEvent = wasScaledByDpiChangedEvent;
+            }
         }
     }
 

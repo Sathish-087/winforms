@@ -134,20 +134,26 @@ public class FormDpiTests : ControlTestBase
         typeof(ScaleHelper).TestAccessor.Dynamic.InitializeStatics();
         try
         {
-            using Form form = new();
-            form.AutoScaleMode = AutoScaleMode.Font;
-            form.Show();
+            Drawing.Size nonLinearSize;
+            int initialDpi;
+            using (Form form = new())
+            {
+                form.AutoScaleMode = AutoScaleMode.Font;
+                form.Show();
 
-            DpiMessageHelper.TriggerDpiMessage(PInvokeCore.WM_DPICHANGED, form, newDpi);
-            Drawing.Size nonLinearSize = form.Size;
+                initialDpi = form.DeviceDpi;
+                DpiMessageHelper.TriggerDpiMessage(PInvokeCore.WM_DPICHANGED, form, newDpi);
+                nonLinearSize = form.Size;
 
-            // Rollback to 96 Dpi, and change AutoScaleMode to check with linear size
-            DpiMessageHelper.TriggerDpiMessage(PInvokeCore.WM_DPICHANGED, form, ScaleHelper.OneHundredPercentLogicalDpi);
-            form.AutoScaleMode = AutoScaleMode.Dpi;
+                DpiMessageHelper.TriggerDpiMessage(PInvokeCore.WM_DPICHANGED, form, initialDpi);
+            }
 
-            DpiMessageHelper.TriggerDpiMessage(PInvokeCore.WM_DPICHANGED, form, newDpi);
-            Assert.NotEqual(form.Size, nonLinearSize);
-            form.Close();
+            using Form dpiForm = new();
+            dpiForm.AutoScaleMode = AutoScaleMode.Dpi;
+            dpiForm.Show();
+            Assert.Equal(initialDpi, dpiForm.DeviceDpi);
+            DpiMessageHelper.TriggerDpiMessage(PInvokeCore.WM_DPICHANGED, dpiForm, newDpi);
+            Assert.NotEqual(dpiForm.Size, nonLinearSize);
         }
         finally
         {
@@ -236,32 +242,48 @@ public class FormDpiTests : ControlTestBase
             using ReentrantDpiForm form = new();
             form.Show();
 
+            int initialDpi = form.DeviceDpi;
+            int fontChangedCount = 0;
+            form.FontChanged += (_, _) => fontChangedCount++;
+            int targetDpi = initialDpi == ScaleHelper.OneHundredPercentLogicalDpi
+                ? ScaleHelper.OneHundredPercentLogicalDpi * 3 / 2
+                : ScaleHelper.OneHundredPercentLogicalDpi;
             float initialFontSize = form.Font.Size;
-            form.TriggerNestedDpiChange();
+            form.TriggerNestedDpiChange(initialDpi);
 
             DpiMessageHelper.TriggerDpiMessage(
                 PInvokeCore.WM_DPICHANGED,
                 form,
-                ScaleHelper.OneHundredPercentLogicalDpi * 3 / 2);
+                targetDpi);
 
             // The nested message supersedes the original transition. Windows subsequently delivers the
             // notification for the target monitor once the dialog is positioned.
-            Assert.Equal(ScaleHelper.OneHundredPercentLogicalDpi, form.DeviceDpi);
+            Assert.Equal(initialDpi, form.DeviceDpi);
             Assert.Equal(initialFontSize, form.Font.Size, precision: 3);
+            int fontChangedCountAfterNestedChange = fontChangedCount;
 
             DpiMessageHelper.TriggerDpiMessage(
                 PInvokeCore.WM_DPICHANGED,
                 form,
-                ScaleHelper.OneHundredPercentLogicalDpi * 3 / 2);
+                targetDpi);
 
-            Assert.Equal(ScaleHelper.OneHundredPercentLogicalDpi * 3 / 2, form.DeviceDpi);
-            Assert.Equal(initialFontSize * 1.5F, form.Font.Size, precision: 3);
+            Assert.Equal(targetDpi, form.DeviceDpi);
+            Assert.Equal(initialFontSize * targetDpi / initialDpi, form.Font.Size, precision: 3);
+            Assert.Equal(fontChangedCountAfterNestedChange + 1, fontChangedCount);
             Assert.Equal(form.Font, form.NameTextBox.Font);
             Assert.Equal(form.Font, form.OkButton.Font);
 
-            DpiMessageHelper.TriggerDpiMessage(PInvokeCore.WM_DPICHANGED, form, ScaleHelper.OneHundredPercentLogicalDpi);
-            Assert.Equal(ScaleHelper.OneHundredPercentLogicalDpi, form.DeviceDpi);
+            DpiMessageHelper.TriggerDpiMessage(PInvokeCore.WM_DPICHANGED, form, initialDpi);
+            Assert.Equal(initialDpi, form.DeviceDpi);
             Assert.Equal(initialFontSize, form.Font.Size, precision: 3);
+            Assert.Equal(fontChangedCountAfterNestedChange + 2, fontChangedCount);
+
+            DpiMessageHelper.TriggerDpiMessage(PInvokeCore.WM_DPICHANGED, form, targetDpi);
+            DpiMessageHelper.TriggerDpiMessage(PInvokeCore.WM_DPICHANGED, form, initialDpi);
+
+            Assert.Equal(initialFontSize, form.Font.Size, precision: 3);
+            Assert.Equal(fontChangedCountAfterNestedChange + 4, fontChangedCount);
+            Assert.False((bool)form.TestAccessor.Dynamic._isScaledByDpiChangedEvent);
             form.Close();
         }
         finally
@@ -290,17 +312,21 @@ public class FormDpiTests : ControlTestBase
             using ReentrantDpiForm form = new();
             form.Show();
 
+            int initialDpi = form.DeviceDpi;
+            int targetDpi = initialDpi == ScaleHelper.OneHundredPercentLogicalDpi
+                ? ScaleHelper.OneHundredPercentLogicalDpi * 3 / 2
+                : ScaleHelper.OneHundredPercentLogicalDpi;
             float initialFontSize = form.Font.Size;
             using Font explicitFont = new(form.Font.FontFamily, initialFontSize);
             form.Font = explicitFont;
-            form.TriggerNestedDpiChange();
+            form.TriggerNestedDpiChange(initialDpi);
 
             DpiMessageHelper.TriggerDpiMessage(
                 PInvokeCore.WM_DPICHANGED,
                 form,
-                ScaleHelper.OneHundredPercentLogicalDpi * 3 / 2);
+                targetDpi);
 
-            using Font requestedFont = new(form.Font.FontFamily, initialFontSize * 1.5F);
+            using Font requestedFont = new(form.Font.FontFamily, initialFontSize * targetDpi / initialDpi);
             form.Font = requestedFont;
 
             Assert.Equal(requestedFont.Size, form.Font.Size, precision: 3);
@@ -308,6 +334,173 @@ public class FormDpiTests : ControlTestBase
         finally
         {
             PInvoke.SetThreadDpiAwarenessContextInternal(originalAwarenessContext);
+        }
+    }
+
+    [WinFormsFact]
+    public void Form_DpiChanged_FontChangedDuringPositioning_PreservesRequestedFont()
+    {
+        if (!PlatformDetection.IsWindows10Version1803OrGreater)
+        {
+            return;
+        }
+
+        DPI_AWARENESS_CONTEXT originalAwarenessContext = PInvoke.SetThreadDpiAwarenessContextInternal(DPI_AWARENESS_CONTEXT.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        typeof(ScaleHelper).TestAccessor.Dynamic.InitializeStatics();
+        try
+        {
+            using ReentrantDpiForm form = new();
+            using UserControl handlelessContainer = new()
+            {
+                AutoScaleMode = AutoScaleMode.Font,
+                Bounds = new Rectangle(20, 20, 180, 90),
+                Visible = false
+            };
+            using Button button = new()
+            {
+                Bounds = new Rectangle(10, 10, 80, 30)
+            };
+            handlelessContainer.Controls.Add(button);
+            form.Controls.Add(handlelessContainer);
+            form.Show();
+
+            int initialDpi = form.DeviceDpi;
+            handlelessContainer.AutoScaleDimensions = handlelessContainer.CurrentAutoScaleDimensions;
+            handlelessContainer.DeviceDpiInternal = initialDpi;
+            int targetDpi = initialDpi == ScaleHelper.OneHundredPercentLogicalDpi
+                ? ScaleHelper.OneHundredPercentLogicalDpi * 3 / 2
+                : ScaleHelper.OneHundredPercentLogicalDpi;
+            using Font requestedFont = new(form.Font.FontFamily, form.Font.Size * 1.25F);
+            form.ChangeFontDuringPositioning(requestedFont, handlelessContainer, button);
+
+            DpiMessageHelper.TriggerDpiMessage(PInvokeCore.WM_DPICHANGED, form, targetDpi);
+
+            Assert.Equal(requestedFont.Size, form.Font.Size, precision: 3);
+            Assert.Equal(requestedFont, form.Font);
+            Assert.True(form.ChangedFontDuringResize);
+            Assert.Equal(form.ContainerBoundsBeforeFontChange, form.ContainerBoundsAfterFontChange);
+            Assert.Equal(form.ChildBoundsBeforeFontChange, form.ChildBoundsAfterFontChange);
+        }
+        finally
+        {
+            PInvoke.SetThreadDpiAwarenessContextInternal(originalAwarenessContext);
+        }
+    }
+
+    [WinFormsTheory]
+    [InlineData(FormStartPosition.CenterParent)]
+    [InlineData(FormStartPosition.CenterScreen)]
+    public void Form_ShowDialog_OnDifferentDpiMonitor_KeepsAnchoredButtonsBelowFields(FormStartPosition startPosition)
+    {
+        if (!PlatformDetection.IsWindows10Version1803OrGreater)
+        {
+            return;
+        }
+
+        DPI_AWARENESS_CONTEXT originalAwarenessContext = PInvoke.SetThreadDpiAwarenessContextInternal(DPI_AWARENESS_CONTEXT.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        typeof(ScaleHelper).TestAccessor.Dynamic.InitializeStatics();
+        try
+        {
+            using Form owner = new()
+            {
+                StartPosition = FormStartPosition.Manual,
+                Location = new Point(50, 50)
+            };
+            owner.Show();
+            int initialDpi = owner.DeviceDpi;
+
+            bool foundDifferentDpi = false;
+            foreach (Screen screen in Screen.AllScreens)
+            {
+                owner.Location = new Point(screen.WorkingArea.Left + 50, screen.WorkingArea.Top + 50);
+                if (owner.DeviceDpi != initialDpi)
+                {
+                    foundDifferentDpi = true;
+                    break;
+                }
+            }
+
+            Assert.SkipWhen(!foundDifferentDpi, "Requires monitors with different DPI settings.");
+
+            using Form modelessDialog = new();
+            InitializeDialog(modelessDialog, startPosition, out TextBox modelessTitle, out Button[] modelessButtons);
+            modelessDialog.Show(owner);
+
+            Size modelessSize = modelessDialog.Size;
+            Size modelessClientSize = modelessDialog.ClientSize;
+            Rectangle modelessTitleBounds = modelessTitle.Bounds;
+            Rectangle[] modelessButtonBounds = modelessButtons.Select(button => button.Bounds).ToArray();
+            AssertButtonsWithinClientArea(modelessDialog, modelessButtons);
+            modelessDialog.Close();
+
+            using Form dialog = new();
+            InitializeDialog(dialog, startPosition, out TextBox title, out Button[] buttons);
+            dialog.Shown += (_, _) => dialog.BeginInvoke((Action)dialog.Close);
+
+            dialog.ShowDialog(owner);
+
+            Assert.Equal(owner.DeviceDpi, dialog.DeviceDpi);
+            Assert.Equal(modelessSize, dialog.Size);
+            Assert.Equal(modelessClientSize, dialog.ClientSize);
+            Assert.Equal(modelessTitleBounds, title.Bounds);
+            Assert.Equal(modelessButtonBounds, buttons.Select(button => button.Bounds).ToArray());
+            AssertButtonsWithinClientArea(dialog, buttons);
+        }
+        finally
+        {
+            PInvoke.SetThreadDpiAwarenessContextInternal(originalAwarenessContext);
+            typeof(ScaleHelper).TestAccessor.Dynamic.InitializeStatics();
+        }
+
+        static void InitializeDialog(
+            Form dialog,
+            FormStartPosition startPosition,
+            out TextBox title,
+            out Button[] buttons)
+        {
+            dialog.AutoScaleDimensions = new SizeF(7F, 15F);
+            dialog.AutoScaleMode = AutoScaleMode.Font;
+            dialog.ClientSize = new Size(657, 141);
+            dialog.StartPosition = startPosition;
+
+            title = new TextBox
+            {
+                Bounds = new Rectangle(485, 73, 159, 23)
+            };
+            buttons =
+            [
+                new Button
+                {
+                    Anchor = AnchorStyles.Bottom | AnchorStyles.Right,
+                    Bounds = new Rectangle(403, 105, 75, 27),
+                    Text = "OK"
+                },
+                new Button
+                {
+                    Anchor = AnchorStyles.Bottom | AnchorStyles.Right,
+                    Bounds = new Rectangle(485, 105, 75, 27),
+                    Text = "Cancel"
+                },
+                new Button
+                {
+                    Anchor = AnchorStyles.Bottom | AnchorStyles.Right,
+                    Bounds = new Rectangle(569, 105, 75, 27),
+                    Text = "Apply"
+                }
+            ];
+
+            dialog.Controls.Add(title);
+            dialog.Controls.AddRange(buttons);
+        }
+
+        static void AssertButtonsWithinClientArea(Form dialog, Button[] buttons)
+        {
+            foreach (Button button in buttons)
+            {
+                Assert.True(
+                    dialog.ClientRectangle.Contains(button.Bounds),
+                    $"Button is outside the dialog client area: button={button.Bounds}, client={dialog.ClientRectangle}.");
+            }
         }
     }
 
@@ -344,6 +537,9 @@ public class FormDpiTests : ControlTestBase
     private sealed class ReentrantDpiForm : Form
     {
         private bool _triggerNestedDpiChange;
+        private Font? _fontToSetDuringPositioning;
+        private Control? _containerToObserve;
+        private Control? _childToObserve;
 
         internal ReentrantDpiForm()
         {
@@ -367,26 +563,76 @@ public class FormDpiTests : ControlTestBase
 
             Controls.Add(NameTextBox);
             Controls.Add(OkButton);
+            AutoScaleDimensions = CurrentAutoScaleDimensions;
         }
 
         internal TextBox NameTextBox { get; }
 
         internal Button OkButton { get; }
 
-        internal void TriggerNestedDpiChange() => _triggerNestedDpiChange = true;
+        internal Rectangle ContainerBoundsBeforeFontChange { get; private set; }
+
+        internal Rectangle ContainerBoundsAfterFontChange { get; private set; }
+
+        internal Rectangle ChildBoundsBeforeFontChange { get; private set; }
+
+        internal Rectangle ChildBoundsAfterFontChange { get; private set; }
+
+        internal bool ChangedFontDuringResize { get; private set; }
+
+        private int _nestedDpi;
+
+        internal void TriggerNestedDpiChange(int dpi)
+        {
+            _nestedDpi = dpi;
+            _triggerNestedDpiChange = true;
+        }
+
+        internal void ChangeFontDuringPositioning(Font font, Control container, Control child)
+        {
+            _fontToSetDuringPositioning = font;
+            _containerToObserve = container;
+            _childToObserve = child;
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+
+            if (_fontToSetDuringPositioning is not Font font
+                || _containerToObserve is not Control container
+                || _childToObserve is not Control child)
+            {
+                return;
+            }
+
+            _fontToSetDuringPositioning = null;
+            ChangedFontDuringResize = true;
+            ContainerBoundsBeforeFontChange = container.Bounds;
+            ChildBoundsBeforeFontChange = child.Bounds;
+            Font = font;
+            ContainerBoundsAfterFontChange = container.Bounds;
+            ChildBoundsAfterFontChange = child.Bounds;
+        }
 
         protected override void WndProc(ref Message m)
         {
+            bool triggerNestedDpiChange = false;
             if (_triggerNestedDpiChange && m.Msg == PInvokeCore.WM_WINDOWPOSCHANGED)
             {
                 _triggerNestedDpiChange = false;
-                DpiMessageHelper.TriggerDpiMessage(
-                    PInvokeCore.WM_DPICHANGED,
-                    this,
-                    ScaleHelper.OneHundredPercentLogicalDpi);
+                triggerNestedDpiChange = true;
             }
 
             base.WndProc(ref m);
+
+            if (triggerNestedDpiChange)
+            {
+                DpiMessageHelper.TriggerDpiMessage(
+                    PInvokeCore.WM_DPICHANGED,
+                    this,
+                    _nestedDpi);
+            }
         }
     }
 }

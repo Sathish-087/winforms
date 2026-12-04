@@ -989,12 +989,22 @@ internal partial class DefaultLayout : LayoutEngine
 
             if (UseAnchorLayoutV2(element))
             {
-                // AutoScaleFactor is not aligned with Window's SuggestedRectangle applied on top-level window/Form.
-                // So, compute factor with respect to the change in DisplayRectangle and apply it to scale anchors.
-                // See https://github.com/dotnet/winforms/issues/8266 for more information.
                 Rectangle displayRect = element.Container!.DisplayRectangle;
-                heightFactor = ((double)displayRect.Height) / anchorInfo.DisplayRectangle.Height;
-                widthFactor = ((double)displayRect.Width) / anchorInfo.DisplayRectangle.Width;
+                // MDI children can be maximized before DPI autoscaling, so this rectangle may already be at target size.
+                bool isMdiChildDpiScale = element.Container is Form
+                {
+                    MdiParent: not null,
+                    IsDpiScalingInProgress: true
+                };
+                if (!isMdiChildDpiScale)
+                {
+                    // AutoScaleFactor is not aligned with Window's SuggestedRectangle applied on top-level window/Form.
+                    // So, compute factor with respect to the change in DisplayRectangle and apply it to scale anchors.
+                    // See https://github.com/dotnet/winforms/issues/8266 for more information.
+                    heightFactor = ((double)displayRect.Height) / anchorInfo.DisplayRectangle.Height;
+                    widthFactor = ((double)displayRect.Width) / anchorInfo.DisplayRectangle.Width;
+                }
+
                 anchorInfo.DisplayRectangle = displayRect;
             }
 

@@ -8112,33 +8112,45 @@ public unsafe partial class Control :
 
             int old = DeviceDpiInternal;
             Font localFont = GetCurrentFontAndDpi(out int fontDpi);
-
+            ContainerControl? container = this as ContainerControl;
             Properties.AddOrRemoveValue(s_deviceDpiInternal, (int)PInvoke.GetDpiForWindow(this));
-            if (old == DeviceDpiInternal)
+            int dpiToRescaleFrom = container?.PendingDpiRescaleOldDpi ?? old;
+            if (old == DeviceDpiInternal && dpiToRescaleFrom == old)
             {
                 return;
             }
 
-            if (fontDpi != DeviceDpiInternal)
-            {
-                // Controls are by default font scaled.
-                // Dpi change requires font to be recalculated in order to get controls scaled with right dpi.
-                Font fontForDpi = GetScaledFont(localFont, DeviceDpiInternal, fontDpi);
-                ScaledControlFont = fontForDpi;
+            bool wasDpiScalingInProgress = container?.IsDpiScalingInProgress ?? false;
+            container?.IsDpiScalingInProgress = true;
 
-                // If it is a container control that inherit Font and is scaled by parent, we simply scale Font
-                // and wait for OnFontChangedEvent caused by its parent. Otherwise, we scale Font and trigger
-                // 'OnFontChanged' event explicitly. ex: Windows Forms designer natively hosted in VS.
-                if (IsFontSet())
+            try
+            {
+                if (fontDpi != DeviceDpiInternal)
                 {
-                    SetScaledFont(fontForDpi);
+                    // Controls are by default font scaled.
+                    // Dpi change requires font to be recalculated in order to get controls scaled with right dpi.
+                    Font fontForDpi = GetScaledFont(localFont, DeviceDpiInternal, fontDpi);
+                    ScaledControlFont = fontForDpi;
+
+                    // If it is a container control that inherit Font and is scaled by parent, we simply scale Font
+                    // and wait for OnFontChangedEvent caused by its parent. Otherwise, we scale Font and trigger
+                    // 'OnFontChanged' event explicitly. ex: Windows Forms designer natively hosted in VS.
+                    if (IsFontSet())
+                    {
+                        SetScaledFont(fontForDpi);
+                    }
                 }
+
+                RescaleConstantsForDpi(dpiToRescaleFrom, DeviceDpiInternal);
+                container?.PendingDpiRescaleOldDpi = null;
+            }
+            finally
+            {
+                container?.IsDpiScalingInProgress = wasDpiScalingInProgress;
             }
 
-            RescaleConstantsForDpi(old, DeviceDpiInternal);
-
             // If the control is top-level window and its StartPosition is not WindowsDefaultLocation, Location needs
-            // recalculated. For example, a Form centered as FormStartPosition.CenterParent or FormStartPosition.CenterScreen,
+            // recalculated. For example, a Form centered as FormStartPosition.CenterParent or CenterScreen,
             // would need recalculated to place it correctly.
             if (this is Form form && form.TopLevel)
             {
@@ -10513,13 +10525,17 @@ public unsafe partial class Control :
             // Skip containers that will scale through OnParentFontChanged. Containers with an explicit
             // font do not receive that notification unless DPI scaling requires it.
             if (causedByFontChanged
-                && child is ContainerControl
+                && child is ContainerControl container
                 && receivesFontChanged)
             {
+                bool isDpiScaling = requestingControl is ContainerControl dpiScalingContainer
+                    && (dpiScalingContainer.IsDpiScalingInProgress
+                        || dpiScalingContainer.IsDpiChangeScalingRequired);
                 bool scaleHandlelessContainer = !container.IsHandleCreated
                     && (container.AutoScaleMode == AutoScaleMode.Inherit
                         || (container.AutoScaleMode == AutoScaleMode.Font
-                            && container.DeviceDpiInternal != DeviceDpiInternal));
+                            && (container.DeviceDpiInternal != DeviceDpiInternal
+                                && isDpiScaling)));
 
                 if (!scaleHandlelessContainer)
                 {
@@ -10527,6 +10543,17 @@ public unsafe partial class Control :
                 }
 
                 container.BoundsScaledByParent = true;
+
+                if (container.AutoScaleMode == AutoScaleMode.Font && isDpiScaling)
+                {
+                    container.PendingDpiRescaleOldDpi ??= container.DeviceDpiInternal;
+                    container.DeviceDpiInternal = DeviceDpiInternal;
+
+                    if (container.PendingDpiRescaleOldDpi == container.DeviceDpiInternal)
+                    {
+                        container.PendingDpiRescaleOldDpi = null;
+                    }
+                }
             }
 
             // Update window font before scaling, as controls often use font metrics during scaling.

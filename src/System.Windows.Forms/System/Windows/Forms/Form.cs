@@ -112,6 +112,7 @@ public partial class Form : ContainerControl
     private static readonly int s_propCancelButton = PropertyStore.CreateKey();
     private static readonly int s_propDefaultButton = PropertyStore.CreateKey();
     private static readonly int s_propDialogOwner = PropertyStore.CreateKey();
+    private static readonly int s_propDialogOwnerForPosition = PropertyStore.CreateKey();
 
     private static readonly int s_propOwner = PropertyStore.CreateKey();
     private static readonly int s_propOwnedForms = PropertyStore.CreateKey();
@@ -3691,7 +3692,6 @@ public partial class Form : ContainerControl
                 // no break, fall through to set the location to default...
                 goto case FormStartPosition.WindowsDefaultLocation;
             case FormStartPosition.WindowsDefaultLocation:
-            case FormStartPosition.CenterParent:
                 // Since FillInCreateParamsStartPosition() is called
                 // several times when a window is shown, we'll need to force the location
                 // each time for MdiChild windows that are docked so that the window will
@@ -3703,6 +3703,29 @@ public partial class Form : ContainerControl
 
                 cp.X = PInvoke.CW_USEDEFAULT;
                 cp.Y = PInvoke.CW_USEDEFAULT;
+                break;
+            case FormStartPosition.CenterParent:
+                // Position modal dialogs on their owner's monitor before creating the handle.
+                // The native owner is assigned only after handle creation so DPI notifications are delivered.
+                if (IsMdiChild && Dock != DockStyle.None)
+                {
+                    break;
+                }
+
+                IWin32Window? dialogOwnerForPosition =
+                    Properties.GetValueOrDefault<IWin32Window>(s_propDialogOwnerForPosition);
+                if (dialogOwnerForPosition is null)
+                {
+                    cp.X = PInvoke.CW_USEDEFAULT;
+                    cp.Y = PInvoke.CW_USEDEFAULT;
+                    break;
+                }
+
+                HandleRef<HWND> dialogOwnerHandleForPosition = GetSafeHandle(dialogOwnerForPosition);
+                Point location = GetCenteredLocation(dialogOwnerHandleForPosition.Handle, new Size(cp.Width, cp.Height));
+                cp.X = location.X;
+                cp.Y = location.Y;
+                GC.KeepAlive(dialogOwnerHandleForPosition.Wrapper);
                 break;
             case FormStartPosition.CenterScreen:
                 if (IsMdiChild)
@@ -3716,7 +3739,9 @@ public partial class Form : ContainerControl
                 else
                 {
                     Screen desktop;
-                    IWin32Window? dialogOwner = Properties.GetValueOrDefault<IWin32Window>(s_propDialogOwner);
+                    IWin32Window? dialogOwner =
+                        Properties.GetValueOrDefault<IWin32Window>(s_propDialogOwnerForPosition)
+                        ?? Properties.GetValueOrDefault<IWin32Window>(s_propDialogOwner);
                     if ((OwnerInternal is not null) || (dialogOwner is not null))
                     {
                         HandleRef<HWND> ownerHandle = dialogOwner is not null
@@ -3914,42 +3939,56 @@ public partial class Form : ContainerControl
             return;
         }
 
-        Point p = default;
         Size s = Size;
-        HWND ownerHandle = (HWND)PInvokeCore.GetWindowLong(this, WINDOW_LONG_PTR_INDEX.GWL_HWNDPARENT);
+        IWin32Window? dialogOwnerForPosition =
+            Properties.GetValueOrDefault<IWin32Window>(s_propDialogOwnerForPosition);
+        HandleRef<HWND> dialogOwnerHandle = dialogOwnerForPosition is not null
+            ? GetSafeHandle(dialogOwnerForPosition)
+            : default;
+        HWND ownerHandle = dialogOwnerHandle.Handle.IsNull
+            ? (HWND)PInvokeCore.GetWindowLong(this, WINDOW_LONG_PTR_INDEX.GWL_HWNDPARENT)
+            : dialogOwnerHandle.Handle;
 
         if (!ownerHandle.IsNull)
         {
-            Screen desktop = Screen.FromHandle(ownerHandle);
-            Rectangle screenRect = desktop.WorkingArea;
-            PInvokeCore.GetWindowRect(ownerHandle, out var ownerRect);
-
-            p.X = (ownerRect.left + ownerRect.right - s.Width) / 2;
-            if (p.X < screenRect.X)
-            {
-                p.X = screenRect.X;
-            }
-            else if (p.X + s.Width > screenRect.X + screenRect.Width)
-            {
-                p.X = screenRect.X + screenRect.Width - s.Width;
-            }
-
-            p.Y = (ownerRect.top + ownerRect.bottom - s.Height) / 2;
-            if (p.Y < screenRect.Y)
-            {
-                p.Y = screenRect.Y;
-            }
-            else if (p.Y + s.Height > screenRect.Y + screenRect.Height)
-            {
-                p.Y = screenRect.Y + screenRect.Height - s.Height;
-            }
-
-            Location = p;
+            Location = GetCenteredLocation(ownerHandle, s);
+            GC.KeepAlive(dialogOwnerHandle.Wrapper);
         }
         else
         {
             CenterToScreen();
         }
+    }
+
+    private static Point GetCenteredLocation(HWND ownerHandle, Size size)
+    {
+        Screen desktop = Screen.FromHandle(ownerHandle);
+        Rectangle screenRect = desktop.WorkingArea;
+        PInvokeCore.GetWindowRect(ownerHandle, out var ownerRect);
+
+        Point location = new(
+            (ownerRect.left + ownerRect.right - size.Width) / 2,
+            (ownerRect.top + ownerRect.bottom - size.Height) / 2);
+
+        if (location.X < screenRect.X)
+        {
+            location.X = screenRect.X;
+        }
+        else if (location.X + size.Width > screenRect.X + screenRect.Width)
+        {
+            location.X = screenRect.X + screenRect.Width - size.Width;
+        }
+
+        if (location.Y < screenRect.Y)
+        {
+            location.Y = screenRect.Y;
+        }
+        else if (location.Y + size.Height > screenRect.Y + screenRect.Height)
+        {
+            location.Y = screenRect.Y + screenRect.Height - size.Height;
+        }
+
+        return location;
     }
 
     /// <summary>
@@ -3962,7 +4001,13 @@ public partial class Form : ContainerControl
     {
         Point p = default;
         Screen desktop;
-        if (OwnerInternal is not null)
+        if (Properties.GetValueOrDefault<IWin32Window>(s_propDialogOwnerForPosition) is IWin32Window dialogOwner)
+        {
+            HandleRef<HWND> dialogOwnerHandle = GetSafeHandle(dialogOwner);
+            desktop = Screen.FromHandle(dialogOwnerHandle.Handle);
+            GC.KeepAlive(dialogOwnerHandle.Wrapper);
+        }
+        else if (OwnerInternal is not null)
         {
             desktop = Screen.FromControl(OwnerInternal);
         }
@@ -5809,6 +5854,12 @@ public partial class Form : ContainerControl
             // causing GetActiveWindow to return "this.handle"... to prevent setting
             // the owner of this to this, we must create the control AFTER calling
             // GetActiveWindow.
+            if (owner is not null && !ReferenceEquals(owner, this))
+            {
+                // Use the owner to select the initial monitor without setting the native owner yet.
+                Properties.AddOrRemoveValue(s_propDialogOwnerForPosition, owner);
+            }
+
             CreateControl();
 
             if (!ownerHwnd.IsNull && ownerHwnd.Handle != HWND)
@@ -5887,6 +5938,7 @@ public partial class Form : ContainerControl
         {
             Owner = oldOwner;
             Properties.RemoveValue(s_propDialogOwner);
+            Properties.RemoveValue(s_propDialogOwnerForPosition);
             GC.KeepAlive(ownerHwnd.Wrapper);
         }
 
