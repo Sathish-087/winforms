@@ -1649,6 +1649,11 @@ public partial class Form : ContainerControl
 
             Properties.AddOrRemoveValue(s_propOwner, value);
 
+            if (Modal)
+            {
+                Properties.AddOrRemoveValue(s_propDialogOwner, (IWin32Window?)value);
+            }
+
             value?.AddOwnedForm(this);
 
             UpdateHandleWithOwner();
@@ -5887,6 +5892,8 @@ public partial class Form : ContainerControl
                     PInvokeCore.SetWindowLong(this, WINDOW_LONG_PTR_INDEX.GWL_HWNDPARENT, ownerHwnd);
                 }
             }
+
+            Properties.RemoveValue(s_propDialogOwnerForPosition);
 
             try
             {

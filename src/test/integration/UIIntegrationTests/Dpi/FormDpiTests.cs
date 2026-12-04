@@ -3,6 +3,7 @@
 
 using System.Drawing;
 using Windows.Win32.UI.HiDpi;
+using Windows.Win32.UI.WindowsAndMessaging;
 
 namespace System.Windows.Forms.UITests.Dpi;
 
@@ -390,7 +391,7 @@ public class FormDpiTests : ControlTestBase
     [WinFormsTheory]
     [InlineData(FormStartPosition.CenterParent)]
     [InlineData(FormStartPosition.CenterScreen)]
-    public void Form_ShowDialog_OnDifferentDpiMonitor_KeepsAnchoredButtonsBelowFields(FormStartPosition startPosition)
+    public void Form_ShowDialog_AfterDpiChange_KeepsAnchoredButtonsBelowFields(FormStartPosition startPosition)
     {
         if (!PlatformDetection.IsWindows10Version1803OrGreater)
         {
@@ -408,42 +409,40 @@ public class FormDpiTests : ControlTestBase
             };
             owner.Show();
             int initialDpi = owner.DeviceDpi;
-
-            bool foundDifferentDpi = false;
-            foreach (Screen screen in Screen.AllScreens)
-            {
-                owner.Location = new Point(screen.WorkingArea.Left + 50, screen.WorkingArea.Top + 50);
-                if (owner.DeviceDpi != initialDpi)
-                {
-                    foundDifferentDpi = true;
-                    break;
-                }
-            }
-
-            Assert.SkipWhen(!foundDifferentDpi, "Requires monitors with different DPI settings.");
+            int targetDpi = initialDpi == ScaleHelper.OneHundredPercentLogicalDpi
+                ? ScaleHelper.OneHundredPercentLogicalDpi * 3 / 2
+                : ScaleHelper.OneHundredPercentLogicalDpi;
+            DpiMessageHelper.TriggerDpiMessage(PInvokeCore.WM_DPICHANGED, owner, targetDpi);
 
             using Form modelessDialog = new();
-            InitializeDialog(modelessDialog, startPosition, out TextBox modelessTitle, out Button[] modelessButtons);
+            InitializeDialog(modelessDialog, startPosition, out TextBox[] modelessFields, out Button[] modelessButtons);
             modelessDialog.Show(owner);
+            DpiMessageHelper.TriggerDpiMessage(PInvokeCore.WM_DPICHANGED, modelessDialog, targetDpi);
 
             Size modelessSize = modelessDialog.Size;
             Size modelessClientSize = modelessDialog.ClientSize;
-            Rectangle modelessTitleBounds = modelessTitle.Bounds;
+            Rectangle[] modelessFieldBounds = modelessFields.Select(field => field.Bounds).ToArray();
             Rectangle[] modelessButtonBounds = modelessButtons.Select(button => button.Bounds).ToArray();
+            AssertButtonsDoNotOverlapFields(modelessFields, modelessButtons);
             AssertButtonsWithinClientArea(modelessDialog, modelessButtons);
             modelessDialog.Close();
 
             using Form dialog = new();
-            InitializeDialog(dialog, startPosition, out TextBox title, out Button[] buttons);
-            dialog.Shown += (_, _) => dialog.BeginInvoke((Action)dialog.Close);
+            InitializeDialog(dialog, startPosition, out TextBox[] fields, out Button[] buttons);
+            dialog.Shown += (_, _) =>
+            {
+                DpiMessageHelper.TriggerDpiMessage(PInvokeCore.WM_DPICHANGED, dialog, targetDpi);
+                dialog.BeginInvoke((Action)dialog.Close);
+            };
 
             dialog.ShowDialog(owner);
 
-            Assert.Equal(owner.DeviceDpi, dialog.DeviceDpi);
+            Assert.Equal(targetDpi, dialog.DeviceDpi);
             Assert.Equal(modelessSize, dialog.Size);
             Assert.Equal(modelessClientSize, dialog.ClientSize);
-            Assert.Equal(modelessTitleBounds, title.Bounds);
+            Assert.Equal(modelessFieldBounds, fields.Select(field => field.Bounds).ToArray());
             Assert.Equal(modelessButtonBounds, buttons.Select(button => button.Bounds).ToArray());
+            AssertButtonsDoNotOverlapFields(fields, buttons);
             AssertButtonsWithinClientArea(dialog, buttons);
         }
         finally
@@ -455,7 +454,7 @@ public class FormDpiTests : ControlTestBase
         static void InitializeDialog(
             Form dialog,
             FormStartPosition startPosition,
-            out TextBox title,
+            out TextBox[] fields,
             out Button[] buttons)
         {
             dialog.AutoScaleDimensions = new SizeF(7F, 15F);
@@ -463,10 +462,33 @@ public class FormDpiTests : ControlTestBase
             dialog.ClientSize = new Size(657, 141);
             dialog.StartPosition = startPosition;
 
-            title = new TextBox
-            {
-                Bounds = new Rectangle(485, 73, 159, 23)
-            };
+            fields =
+            [
+                new TextBox
+                {
+                    Bounds = new Rectangle(117, 15, 219, 23)
+                },
+                new TextBox
+                {
+                    Bounds = new Rectangle(117, 45, 219, 23)
+                },
+                new TextBox
+                {
+                    Bounds = new Rectangle(117, 75, 219, 23)
+                },
+                new TextBox
+                {
+                    Bounds = new Rectangle(485, 15, 159, 23)
+                },
+                new TextBox
+                {
+                    Bounds = new Rectangle(485, 44, 159, 23)
+                },
+                new TextBox
+                {
+                    Bounds = new Rectangle(485, 73, 159, 23)
+                }
+            ];
             buttons =
             [
                 new Button
@@ -489,8 +511,21 @@ public class FormDpiTests : ControlTestBase
                 }
             ];
 
-            dialog.Controls.Add(title);
+            dialog.Controls.AddRange(fields);
             dialog.Controls.AddRange(buttons);
+        }
+
+        static void AssertButtonsDoNotOverlapFields(TextBox[] fields, Button[] buttons)
+        {
+            foreach (Button button in buttons)
+            {
+                foreach (TextBox field in fields)
+                {
+                    Assert.False(
+                        button.Bounds.IntersectsWith(field.Bounds),
+                        $"Button overlaps a field: button={button.Bounds}, field={field.Bounds}.");
+                }
+            }
         }
 
         static void AssertButtonsWithinClientArea(Form dialog, Button[] buttons)
@@ -502,6 +537,92 @@ public class FormDpiTests : ControlTestBase
                     $"Button is outside the dialog client area: button={button.Bounds}, client={dialog.ClientRectangle}.");
             }
         }
+    }
+
+    [WinFormsFact]
+    public void Form_ShowDialog_CreatesHandleCenteredOnExplicitOwner()
+    {
+        if (!PlatformDetection.IsWindows10Version1803OrGreater)
+        {
+            return;
+        }
+
+        Rectangle workingArea = Screen.AllScreens[0].WorkingArea;
+        using Form owner = new()
+        {
+            Bounds = new Rectangle(
+                workingArea.Left + workingArea.Width / 2 - 150,
+                workingArea.Top + workingArea.Height / 2 - 100,
+                300,
+                200),
+            StartPosition = FormStartPosition.Manual
+        };
+        using CapturingCreateParamsForm dialog = new()
+        {
+            ClientSize = new Size(400, 140),
+            StartPosition = FormStartPosition.CenterParent
+        };
+        owner.Show();
+        PInvokeCore.GetWindowRect(owner, out RECT ownerBounds);
+
+        dialog.Shown += (_, _) =>
+        {
+            Assert.Equal(owner.Handle, PInvokeCore.GetWindowLong(dialog, WINDOW_LONG_PTR_INDEX.GWL_HWNDPARENT));
+            dialog.BeginInvoke((Action)dialog.Close);
+        };
+
+        dialog.ShowDialog(owner);
+
+        Assert.True(dialog.InitialCreateParams.HasValue);
+        (int x, int y, int width, int height, IntPtr parent) = dialog.InitialCreateParams.Value;
+        Assert.Equal(IntPtr.Zero, parent);
+        Assert.Equal((ownerBounds.left + ownerBounds.right - width) / 2, x);
+        Assert.Equal((ownerBounds.top + ownerBounds.bottom - height) / 2, y);
+    }
+
+    [WinFormsFact]
+    public void Form_ShowDialog_OwnerChangedWhileShown_UsesCurrentOwner()
+    {
+        Rectangle workingArea = Screen.AllScreens[0].WorkingArea;
+        Size ownerSize = new(150, 100);
+        using CenteringTestForm originalOwner = new()
+        {
+            Bounds = new Rectangle(workingArea.Left + 20, workingArea.Top + 20, ownerSize.Width, ownerSize.Height),
+            StartPosition = FormStartPosition.Manual
+        };
+        using Form currentOwner = new()
+        {
+            Bounds = new Rectangle(
+                workingArea.Left + workingArea.Width * 2 / 3 - ownerSize.Width / 2,
+                workingArea.Top + workingArea.Height * 2 / 3 - ownerSize.Height / 2,
+                ownerSize.Width,
+                ownerSize.Height),
+            StartPosition = FormStartPosition.Manual
+        };
+        using CenteringTestForm dialog = new()
+        {
+            ClientSize = new Size(400, 140),
+            StartPosition = FormStartPosition.CenterParent
+        };
+        Point expectedLocation = Point.Empty;
+
+        originalOwner.Show();
+        currentOwner.Show();
+        dialog.Shown += (_, _) =>
+        {
+            dialog.Owner = currentOwner;
+            dialog.RecreateDialogHandle();
+            dialog.CenterOnOwner();
+            PInvokeCore.GetWindowRect(currentOwner, out RECT ownerBounds);
+            expectedLocation = new Point(
+                (ownerBounds.left + ownerBounds.right - dialog.Width) / 2,
+                (ownerBounds.top + ownerBounds.bottom - dialog.Height) / 2);
+            dialog.BeginInvoke((Action)dialog.Close);
+        };
+
+        dialog.ShowDialog(originalOwner);
+
+        Assert.Equal(expectedLocation, dialog.Location);
     }
 
     [WinFormsFact]
@@ -529,6 +650,43 @@ public class FormDpiTests : ControlTestBase
             // Reset back to original awareness context.
             PInvoke.SetThreadDpiAwarenessContext(originalAwarenessContext);
         }
+    }
+
+    /// <summary>
+    ///  Captures the initial native parameters used to create a modal form.
+    /// </summary>
+    private sealed class CapturingCreateParamsForm : Form
+    {
+        internal (int X, int Y, int Width, int Height, IntPtr Parent)? InitialCreateParams { get; private set; }
+
+        protected override void CreateHandle()
+        {
+            if (InitialCreateParams is null)
+            {
+                CreateParams createParams = CreateParams;
+                InitialCreateParams = (
+                    createParams.X,
+                    createParams.Y,
+                    createParams.Width,
+                    createParams.Height,
+                    createParams.Parent);
+            }
+
+            base.CreateHandle();
+        }
+    }
+
+    /// <summary>
+    ///  Exposes form positioning methods for tests of modal owner changes.
+    /// </summary>
+    private sealed class CenteringTestForm : Form
+    {
+        internal void RecreateDialogHandle()
+        {
+            RecreateHandle();
+        }
+
+        internal void CenterOnOwner() => CenterToParent();
     }
 
     /// <summary>

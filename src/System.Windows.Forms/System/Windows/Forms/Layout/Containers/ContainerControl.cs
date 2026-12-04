@@ -932,7 +932,6 @@ public class ContainerControl : ScrollableControl, IContainerControl
     protected override void OnParentChanged(EventArgs e)
     {
         BoundsScaledByParent = false;
-        PendingDpiRescaleOldDpi = null;
         _state[s_stateParentChanged] = !RequiredScalingEnabled;
         base.OnParentChanged(e);
     }
