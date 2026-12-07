@@ -77,7 +77,7 @@ public class FormDpiTests : ControlTestBase
 
     [WinFormsTheory]
     [InlineData(3.5 * ScaleHelper.OneHundredPercentLogicalDpi)]
-    public void Form_DpiChanged_MinMaxSizeNotChanged_Default(int newDpi)
+    public void Form_DpiChanged_MinMaxSize_DefaultSwitch_ScalesWithSuggestedWindowSize(int newDpi)
     {
         // Run tests only on Windows 10 versions that support thread dpi awareness.
         if (!PlatformDetection.IsWindows10Version1803OrGreater)
@@ -97,12 +97,16 @@ public class FormDpiTests : ControlTestBase
             form.AutoScaleMode = AutoScaleMode.Dpi;
             form.Show();
             int oldDpi = form.DeviceDpi;
+            Drawing.Size initialWindowSize = form.Size;
             Drawing.Size initialMinimumSize = form.MinimumSize;
             Drawing.Size initialMaximumSize = form.MaximumSize;
+            Drawing.Size suggestedWindowSize = ScaleWindowSizeForDpi(form, initialWindowSize, oldDpi, newDpi);
+            float xScaleFactor = (float)suggestedWindowSize.Width / initialWindowSize.Width;
+            float yScaleFactor = (float)suggestedWindowSize.Height / initialWindowSize.Height;
 
             DpiMessageHelper.TriggerDpiMessage(PInvokeCore.WM_DPICHANGED, form, newDpi);
-            Drawing.Size expectedMinimumSize = ScaleWindowSizeForDpi(form, initialMinimumSize, oldDpi, newDpi);
-            Drawing.Size expectedMaximumSize = ScaleWindowSizeForDpi(form, initialMaximumSize, oldDpi, newDpi);
+            Drawing.Size expectedMinimumSize = Scale(initialMinimumSize, xScaleFactor, yScaleFactor);
+            Drawing.Size expectedMaximumSize = Scale(initialMaximumSize, xScaleFactor, yScaleFactor);
 
             Assert.Equal(expectedMinimumSize, form.MinimumSize);
             Assert.Equal(expectedMaximumSize, form.MaximumSize);

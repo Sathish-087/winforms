@@ -1372,11 +1372,7 @@ public class ContainerControl : ScrollableControl, IContainerControl
         }
     }
 
-    internal void ScaleContainerForDpi(
-        int deviceDpiNew,
-        int deviceDpiOld,
-        Rectangle suggestedRectangle,
-        bool dpiScaledSizeWasCustomized)
+    internal void ScaleContainerForDpi(int deviceDpiNew, int deviceDpiOld, Rectangle suggestedRectangle)
     {
         CommonProperties.xClearAllPreferredSizeCaches(this);
         SuspendAllLayout(this);
@@ -1384,16 +1380,8 @@ public class ContainerControl : ScrollableControl, IContainerControl
         {
             if (AppContextSwitches.ScaleTopLevelFormMinMaxSizeForDpi)
             {
-                // AutoscaleFactor is not updated until after the OnFontChanged event is raised. For DPI
-                // autoscaling, use the DPI ratio as a fallback; Form applies the client-area-aware
-                // conversion to each constraint while the default size negotiation is active.
-                bool useDpiScaleFactor = AutoScaleMode == AutoScaleMode.Dpi && !dpiScaledSizeWasCustomized;
-                float xScaleFactor = useDpiScaleFactor
-                    ? (float)deviceDpiNew / deviceDpiOld
-                    : (float)suggestedRectangle.Width / Width;
-                float yScaleFactor = useDpiScaleFactor
-                    ? (float)deviceDpiNew / deviceDpiOld
-                    : (float)suggestedRectangle.Height / Height;
+                float xScaleFactor = (float)suggestedRectangle.Width / Width;
+                float yScaleFactor = (float)suggestedRectangle.Height / Height;
                 ScaleMinMaxSize(xScaleFactor, yScaleFactor, updateContainerSize: false);
             }
 

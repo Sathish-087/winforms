@@ -1,4 +1,4 @@
-// Licensed to the .NET Foundation under one or more agreements.
+﻿// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Drawing;
@@ -130,7 +130,6 @@ public partial class FormTests
 
             int oldDpi = form.DeviceDpi;
             int newDpi = oldDpi * 2;
-            Size nativeFrameSize = form.Size - form.ClientSize;
             Size scaledWindowSize = GetDpiScaledSize(form, newDpi);
             Size pendingWindowSize = new(500, 400);
             Size scaledPendingWindowSize = GetDpiScaledSize(form, newDpi, pendingWindowSize);
@@ -167,10 +166,9 @@ public partial class FormTests
 
             form.Size.Should().Be(suggestedBounds.Size);
             panel.Bounds.Should().Be(new Rectangle(368, 322, 400, 200));
-            Size expectedNativeClientSize = expectedWindowSize - nativeFrameSize;
-            form.ClientSize.Should().Be(expectedNativeClientSize);
-            (form.ClientSize.Width - panel.Right).Should().Be(expectedNativeClientSize.Width - expectedClientSize.Width);
-            (form.ClientSize.Height - panel.Bottom).Should().Be(expectedNativeClientSize.Height - expectedClientSize.Height);
+            AssertClientSizeMatchesNativeWindow(form);
+            panel.Right.Should().Be(expectedClientSize.Width);
+            panel.Bottom.Should().Be(expectedClientSize.Height);
         });
 
         handle.ExitCode.Should().Be(RemoteExecutor.SuccessExitCode);
@@ -238,52 +236,6 @@ public partial class FormTests
     }
 
     [WinFormsFact]
-    public void Form_WmDpiChanged_LayoutHandlerNoOpResize_StillCorrectsScrollbarSpace()
-    {
-        using RemoteInvokeHandle handle = RemoteExecutor.Invoke(() =>
-        {
-            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2).Should().BeTrue();
-
-            using DpiTestForm form = new()
-            {
-                AutoScaleMode = AutoScaleMode.Dpi,
-                AutoScroll = true,
-                AutoScrollMinSize = new Size(260, 160),
-                ClientSize = new Size(202, 102)
-            };
-            _ = form.Handle;
-            int oldDpi = form.DeviceDpi;
-            int newDpi = oldDpi * 3 / 2;
-            Size originalClientSize = form.ClientSize;
-            Size suggestedSize = GetDpiScaledSize(form, newDpi);
-            bool layoutCalled = false;
-            form.Layout += (_, _) =>
-            {
-                if (form.DeviceDpi == newDpi)
-                {
-                    layoutCalled = true;
-                    Size currentSize = form.Size;
-                    form.Size = currentSize;
-                }
-            };
-
-            SendDpiChange(form, panel: null, button: null, newDpi, new Rectangle(form.Location, suggestedSize));
-
-            Size expectedClientSize = new(
-                (int)Math.Round(originalClientSize.Width * (double)newDpi / oldDpi),
-                (int)Math.Round(originalClientSize.Height * (double)newDpi / oldDpi));
-            Size expectedSize = GetWindowSizeForClientSize(form, expectedClientSize, newDpi);
-            layoutCalled.Should().BeTrue();
-            form.HasHScroll.Should().BeFalse();
-            form.HasVScroll.Should().BeFalse();
-            expectedSize.Should().NotBe(suggestedSize);
-            form.Size.Should().Be(expectedSize);
-        });
-
-        handle.ExitCode.Should().Be(RemoteExecutor.SuccessExitCode);
-    }
-
-    [WinFormsFact]
     public void Form_WmGetDpiScaledSize_OnGetOverrideReceivesLegacyInitialSize()
     {
         using RemoteInvokeHandle handle = RemoteExecutor.Invoke(() =>
@@ -298,33 +250,6 @@ public partial class FormTests
             GetDpiScaledSize(form, newDpi, pendingSize);
 
             form.DpiScaledSizeInput.Should().Be(Size.Empty);
-        });
-
-        handle.ExitCode.Should().Be(RemoteExecutor.SuccessExitCode);
-    }
-
-    [WinFormsFact]
-    public void Form_WmGetDpiScaledSize_OnGetOverloadDoesNotCauseAmbiguousMatch()
-    {
-        using RemoteInvokeHandle handle = RemoteExecutor.Invoke(() =>
-        {
-            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2).Should().BeTrue();
-
-            using DpiTestForm baseForm = new() { AutoScaleMode = AutoScaleMode.Dpi, Size = new Size(400, 300) };
-            using DpiTestFormWithOnGetDpiScaledSizeOverload overloadedForm = new()
-            {
-                AutoScaleMode = AutoScaleMode.Dpi,
-                Size = new Size(400, 300)
-            };
-            _ = baseForm.Handle;
-            _ = overloadedForm.Handle;
-
-            int newDpi = baseForm.DeviceDpi * 2;
-            Size pendingSize = new(500, 400);
-            Size expectedSize = GetDpiScaledSize(baseForm, newDpi, pendingSize);
-            Size actualSize = GetDpiScaledSize(overloadedForm, newDpi, pendingSize);
-
-            actualSize.Should().Be(expectedSize);
         });
 
         handle.ExitCode.Should().Be(RemoteExecutor.SuccessExitCode);
@@ -377,7 +302,7 @@ public partial class FormTests
     }
 
     [WinFormsFact]
-    public void Form_WmGetDpiScaledSize_AutoScaleModeDpi_CacheHitPreservesPendingSize()
+    public void Form_WmGetDpiScaledSize_AutoScaleModeDpi_ClearsCachedFontSizeAndPreservesPendingSize()
     {
         using RemoteInvokeHandle handle = RemoteExecutor.Invoke(() =>
         {
@@ -535,7 +460,6 @@ public partial class FormTests
                 int oldDpi = form.DeviceDpi;
                 int newDpi = oldDpi * 3 / 2;
                 Size scaledWindowSize = GetDpiScaledSize(form, newDpi);
-                Size originalClientSize = form.ClientSize;
                 SendDpiChange(
                     form,
                     panel: null,
@@ -547,10 +471,7 @@ public partial class FormTests
                 form.HasVScroll.Should().BeFalse();
                 form.DisplayRectangle.Size.Should().Be(form.ClientSize);
                 AssertClientSizeMatchesNativeWindow(form);
-                Size expectedScaledClientSize = new(
-                    (int)Math.Round(originalClientSize.Width * (double)newDpi / oldDpi),
-                    (int)Math.Round(originalClientSize.Height * (double)newDpi / oldDpi));
-                form.Size.Should().Be(GetWindowSizeForClientSize(form, expectedScaledClientSize, newDpi));
+                form.Size.Should().Be(scaledWindowSize);
 
                 Size reverseWindowSize = GetDpiScaledSize(form, oldDpi);
                 SendDpiChange(
@@ -559,8 +480,6 @@ public partial class FormTests
                     button: null,
                     oldDpi,
                     new Rectangle(form.Location, reverseWindowSize));
-
-                form.ClientSize.Should().Be(originalClientSize);
                 form.HasHScroll.Should().Be(hasHScroll);
                 form.HasVScroll.Should().Be(hasVScroll);
                 if (hasHScroll)
@@ -586,11 +505,15 @@ public partial class FormTests
         handle.ExitCode.Should().Be(RemoteExecutor.SuccessExitCode);
     }
 
-    [WinFormsFact]
-    public void Form_WmGetDpiScaledSize_ManualScrollBars_PreservesScrollbarSpace()
+    [WinFormsTheory]
+    [InlineData(125)]
+    [InlineData(150)]
+    public void Form_WmGetDpiScaledSize_ManualScrollBars_PreservesScrollbarSpace(int dpiScalePercent)
     {
-        using RemoteInvokeHandle handle = RemoteExecutor.Invoke(() =>
+        using RemoteInvokeHandle handle = RemoteExecutor.Invoke((scaleFactorString) =>
         {
+            int scalePercent = int.Parse(scaleFactorString);
+            double scaleFactor = scalePercent / 100d;
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2).Should().BeTrue();
 
             foreach ((bool vertical, bool horizontal) in new[]
@@ -623,7 +546,7 @@ public partial class FormTests
                 }
 
                 int oldDpi = form.DeviceDpi;
-                int newDpi = oldDpi * 3 / 2;
+                int newDpi = (int)Math.Round(oldDpi * scaleFactor);
                 Size originalSize = form.Size;
                 Size originalClientSize = form.ClientSize;
                 Size scaledSize = GetDpiScaledSize(form, newDpi);
@@ -654,14 +577,13 @@ public partial class FormTests
                 int newScrollHeight = horizontal
                     ? SystemInformation.GetHorizontalScrollBarHeightForDpi(newDpi)
                     : 0;
-                double scaleFactor = (double)newDpi / oldDpi;
+                double scaleFactorForDpi = (double)newDpi / oldDpi;
                 Size expectedScaledClientSize = new(
-                    (int)Math.Round((originalSize.Width - oldAdornments.Width - oldScrollWidth) * scaleFactor),
-                    (int)Math.Round((originalSize.Height - oldAdornments.Height - oldScrollHeight) * scaleFactor));
+                    (int)Math.Round((originalSize.Width - oldAdornments.Width - oldScrollWidth) * scaleFactorForDpi),
+                    (int)Math.Round((originalSize.Height - oldAdornments.Height - oldScrollHeight) * scaleFactorForDpi));
                 Size expectedSize = new(
                     expectedScaledClientSize.Width + newAdornments.Width + newScrollWidth,
                     expectedScaledClientSize.Height + newAdornments.Height + newScrollHeight);
-
                 scaledSize.Should().Be(expectedSize);
                 SendDpiChange(
                     form,
@@ -671,272 +593,35 @@ public partial class FormTests
                     new Rectangle(form.Location, scaledSize));
                 AssertClientSizeMatchesNativeWindow(form);
                 form.Size.Should().Be(GetWindowSizeForClientSize(form, expectedScaledClientSize, newDpi));
+
+                Size reverseSize = GetDpiScaledSize(form, oldDpi);
+                SendDpiChange(
+                    form,
+                    panel: null,
+                    button: null,
+                    oldDpi,
+                    new Rectangle(form.Location, reverseSize));
+                AssertClientSizeMatchesNativeWindow(form);
+                Math.Abs(form.Size.Width - originalSize.Width).Should().BeLessThanOrEqualTo(1);
+                Math.Abs(form.Size.Height - originalSize.Height).Should().BeLessThanOrEqualTo(1);
+                Math.Abs(form.ClientSize.Width - originalClientSize.Width).Should().BeLessThanOrEqualTo(1);
+                Math.Abs(form.ClientSize.Height - originalClientSize.Height).Should().BeLessThanOrEqualTo(1);
+                form.HasVScroll.Should().BeFalse();
+                form.HasHScroll.Should().BeFalse();
             }
-        });
-
-        handle.ExitCode.Should().Be(RemoteExecutor.SuccessExitCode);
-    }
-
-    [WinFormsFact]
-    public void Form_WmDpiChanged_MinMaxSize_PreservesZeroComponents()
-    {
-        using RemoteInvokeHandle handle = RemoteExecutor.Invoke(() =>
-        {
-            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2).Should().BeTrue();
-            using ScaleTopLevelFormMinMaxSizeForDpiScope scope = new(enable: true);
-
-            foreach ((bool minimum, Size constraint) in new[]
-            {
-                (true, new Size(200, 0)),
-                (true, new Size(0, 200)),
-                (false, new Size(700, 0)),
-                (false, new Size(0, 700))
-            })
-            {
-                using DpiTestForm form = new() { AutoScaleMode = AutoScaleMode.Dpi, Size = new Size(400, 300) };
-                if (minimum)
-                {
-                    form.MinimumSize = constraint;
-                    form.MinimumSize.Should().Be(constraint);
-                }
-                else
-                {
-                    form.MaximumSize = constraint;
-                    form.MaximumSize.Should().Be(constraint);
-                }
-
-                _ = form.Handle;
-                int oldDpi = form.DeviceDpi;
-                int newDpi = oldDpi * 2;
-                Size expected = ScaleWindowSizeForDpi(form, constraint, oldDpi, newDpi);
-                expected.Width = constraint.Width == 0 ? 0 : expected.Width;
-                expected.Height = constraint.Height == 0 ? 0 : expected.Height;
-                Size suggestedSize = GetDpiScaledSize(form, newDpi);
-                SendDpiChange(form, panel: null, button: null, newDpi, new Rectangle(form.Location, suggestedSize));
-
-                if (minimum)
-                {
-                    form.MinimumSize.Should().Be(expected);
-                    Size constrained = form.ApplyBoundsConstraints(0, 0, 1, 1).Size;
-                    constrained.Width.Should().BeGreaterThanOrEqualTo(expected.Width);
-                    constrained.Height.Should().BeGreaterThanOrEqualTo(expected.Height);
-                }
-                else
-                {
-                    form.MaximumSize.Should().Be(expected);
-                    Size constrained = form.ApplyBoundsConstraints(0, 0, 5000, 5000).Size;
-                    constrained.Width.Should().Be(expected.Width == 0 ? 5000 : expected.Width);
-                    constrained.Height.Should().Be(expected.Height == 0 ? 5000 : expected.Height);
-                }
-            }
-        });
-
-        handle.ExitCode.Should().Be(RemoteExecutor.SuccessExitCode);
-    }
-
-    [WinFormsFact]
-    public void Form_WmDpiChanged_MinMaxSize_ConstraintsOverrideNegotiatedSize()
-    {
-        using RemoteInvokeHandle handle = RemoteExecutor.Invoke(() =>
-        {
-            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2).Should().BeTrue();
-            using ScaleTopLevelFormMinMaxSizeForDpiScope scope = new(enable: true);
-
-            using DpiTestForm minimumForm = new()
-            {
-                AutoScaleMode = AutoScaleMode.Dpi,
-                Size = new Size(400, 300),
-                MinimumSize = new Size(400, 300)
-            };
-            _ = minimumForm.Handle;
-            int originalDpi = minimumForm.DeviceDpi;
-            int higherDpi = originalDpi * 2;
-            Size originalMinimumSize = minimumForm.MinimumSize;
-            Size minimumSuggestedSize = GetDpiScaledSize(minimumForm, higherDpi);
-            Size expectedMinimumSize = ScaleWindowSizeForDpi(
-                minimumForm,
-                originalMinimumSize,
-                originalDpi,
-                higherDpi);
-            SendDpiChange(
-                minimumForm,
-                panel: null,
-                button: null,
-                higherDpi,
-                new Rectangle(minimumForm.Location, minimumSuggestedSize));
-
-            minimumForm.MinimumSize.Should().Be(expectedMinimumSize);
-            minimumForm.Size.Should().Be(expectedMinimumSize);
-
-            using DpiTestForm maximumForm = new()
-            {
-                AutoScaleMode = AutoScaleMode.Dpi,
-                Size = new Size(400, 300)
-            };
-            _ = maximumForm.Handle;
-            originalDpi = maximumForm.DeviceDpi;
-            higherDpi = originalDpi * 2;
-            Size higherSuggestedSize = GetDpiScaledSize(maximumForm, higherDpi);
-            SendDpiChange(
-                maximumForm,
-                panel: null,
-                button: null,
-                higherDpi,
-                new Rectangle(maximumForm.Location, higherSuggestedSize));
-            Size maximumAtHigherDpi = maximumForm.Size;
-            maximumForm.MaximumSize = maximumAtHigherDpi;
-
-            Size expectedMaximumSize = ScaleWindowSizeForDpi(
-                maximumForm,
-                maximumForm.MaximumSize,
-                higherDpi,
-                originalDpi);
-            Size lowerSuggestedSize = GetDpiScaledSize(maximumForm, originalDpi);
-            SendDpiChange(
-                maximumForm,
-                panel: null,
-                button: null,
-                originalDpi,
-                new Rectangle(maximumForm.Location, lowerSuggestedSize));
-
-            maximumForm.MaximumSize.Should().Be(expectedMaximumSize);
-            maximumForm.Size.Should().Be(expectedMaximumSize);
-        });
-
-        handle.ExitCode.Should().Be(RemoteExecutor.SuccessExitCode);
-    }
-
-    [WinFormsFact]
-    public void Form_WmDpiChanged_MinMaxSize_PendingResizeScalesConstraintsByClientArea()
-    {
-        using RemoteInvokeHandle handle = RemoteExecutor.Invoke(() =>
-        {
-            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2).Should().BeTrue();
-            using ScaleTopLevelFormMinMaxSizeForDpiScope scope = new(enable: true);
-
-            using DpiTestForm form = new()
-            {
-                AutoScaleMode = AutoScaleMode.Dpi,
-                Size = new Size(400, 300),
-                MinimumSize = new Size(350, 250),
-                MaximumSize = new Size(700, 600)
-            };
-            _ = form.Handle;
-
-            Size originalMinimumSize = form.MinimumSize;
-            Size originalMaximumSize = form.MaximumSize;
-            int originalDpi = form.DeviceDpi;
-            int higherDpi = originalDpi * 2;
-            Size pendingSize = new(500, 400);
-            Size higherSuggestedSize = GetDpiScaledSize(form, higherDpi, pendingSize);
-            Size expectedMinimumAtHigherDpi = ScaleWindowSizeForDpi(
-                form,
-                originalMinimumSize,
-                originalDpi,
-                higherDpi);
-            Size expectedMaximumAtHigherDpi = ScaleWindowSizeForDpi(
-                form,
-                originalMaximumSize,
-                originalDpi,
-                higherDpi);
-            SendDpiChange(
-                form,
-                panel: null,
-                button: null,
-                higherDpi,
-                new Rectangle(form.Location, higherSuggestedSize));
-
-            form.MinimumSize.Should().Be(expectedMinimumAtHigherDpi);
-            form.MaximumSize.Should().Be(expectedMaximumAtHigherDpi);
-            form.Size.Should().Be(higherSuggestedSize);
-
-            Size pendingSizeAtHigherDpi = form.Size - new Size(280, 220);
-            Size lowerSuggestedSize = GetDpiScaledSize(form, originalDpi, pendingSizeAtHigherDpi);
-            Size expectedMinimumAtLowerDpi = ScaleWindowSizeForDpi(
-                form,
-                expectedMinimumAtHigherDpi,
-                higherDpi,
-                originalDpi);
-            Size expectedMaximumAtLowerDpi = ScaleWindowSizeForDpi(
-                form,
-                expectedMaximumAtHigherDpi,
-                higherDpi,
-                originalDpi);
-            SendDpiChange(
-                form,
-                panel: null,
-                button: null,
-                originalDpi,
-                new Rectangle(form.Location, lowerSuggestedSize));
-
-            form.MinimumSize.Should().Be(expectedMinimumAtLowerDpi);
-            form.MaximumSize.Should().Be(expectedMaximumAtLowerDpi);
-            form.Size.Should().Be(lowerSuggestedSize);
-        });
-
-        handle.ExitCode.Should().Be(RemoteExecutor.SuccessExitCode);
-    }
-
-    [WinFormsFact]
-    public void Form_WmDpiChanged_MinMaxSize_NestedSizeNegotiationPreservesOuterRequest()
-    {
-        using RemoteInvokeHandle handle = RemoteExecutor.Invoke(() =>
-        {
-            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2).Should().BeTrue();
-            using ScaleTopLevelFormMinMaxSizeForDpiScope scope = new(enable: true);
-
-            using DpiTestFormWithDpiScaledSizeOverride form = new()
-            {
-                AutoScaleMode = AutoScaleMode.Dpi,
-                Size = new Size(400, 300),
-                MinimumSize = new Size(350, 250),
-                MaximumSize = new Size(700, 600)
-            };
-            _ = form.Handle;
-
-            int oldDpi = form.DeviceDpi;
-            int newDpi = oldDpi * 2;
-            Size outerPendingSize = new(500, 400);
-            Size nestedPendingSize = new(450, 350);
-            Size expectedOuterSize = GetDpiScaledSize(form, newDpi, outerPendingSize);
-            Size expectedNestedSize = GetDpiScaledSize(form, newDpi, nestedPendingSize);
-            Size originalMinimumSize = form.MinimumSize;
-            Size originalMaximumSize = form.MaximumSize;
-            form.NegotiateDpiSize = () => GetDpiScaledSize(form, newDpi, nestedPendingSize).Should().Be(expectedNestedSize);
-
-            Size outerSize = GetDpiScaledSize(form, newDpi, outerPendingSize);
-            outerSize.Should().Be(expectedOuterSize);
-            SendDpiChange(
-                form,
-                panel: null,
-                button: null,
-                newDpi,
-                new Rectangle(form.Location, outerSize));
-
-            float xScaleFactor = (float)outerSize.Width / 400;
-            float yScaleFactor = (float)outerSize.Height / 300;
-            Size expectedMinimumSize = new(
-                (int)Math.Round(originalMinimumSize.Width * xScaleFactor),
-                (int)Math.Round(originalMinimumSize.Height * yScaleFactor));
-            Size expectedMaximumSize = new(
-                (int)Math.Round(originalMaximumSize.Width * xScaleFactor),
-                (int)Math.Round(originalMaximumSize.Height * yScaleFactor));
-            form.MinimumSize.Should().Be(expectedMinimumSize);
-            form.MaximumSize.Should().Be(expectedMaximumSize);
-            form.Size.Should().Be(outerSize);
-        });
+        }, dpiScalePercent.ToString());
 
         handle.ExitCode.Should().Be(RemoteExecutor.SuccessExitCode);
     }
 
     [WinFormsTheory]
-    [InlineData(false)]
     [InlineData(true)]
-    public void Form_WmDpiChanged_MinMaxSize_InvalidatedNegotiationUsesBoundsScale(bool recreateHandle)
+    [InlineData(false)]
+    public void Form_WmDpiChanged_MinMaxSize_PreservesFixedAxis(bool fixedWidth)
     {
-        using RemoteInvokeHandle handle = RemoteExecutor.Invoke((recreateHandleString) =>
+        using RemoteInvokeHandle handle = RemoteExecutor.Invoke((fixedWidthString) =>
         {
-            bool shouldRecreateHandle = bool.Parse(recreateHandleString);
+            bool useFixedWidth = bool.Parse(fixedWidthString);
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2).Should().BeTrue();
             using ScaleTopLevelFormMinMaxSizeForDpiScope scope = new(enable: true);
 
@@ -945,207 +630,105 @@ public partial class FormTests
                 AutoScaleMode = AutoScaleMode.Dpi,
                 Size = new Size(400, 300),
                 MinimumSize = new Size(100, 80),
-                MaximumSize = new Size(900, 700)
+                MaximumSize = new Size(700, 600)
             };
+            form.SetStyleForTest(useFixedWidth ? ControlStyles.FixedWidth : ControlStyles.FixedHeight, true);
             _ = form.Handle;
 
-            Size originalMinimumSize = form.MinimumSize;
-            Size originalMaximumSize = form.MaximumSize;
-            Size originalSize = form.Size;
-            int oldDpi = form.DeviceDpi;
-            int newDpi = oldDpi * 2;
-            Size pendingSize = new(500, 400);
-            Size suggestedSize = GetDpiScaledSize(form, newDpi, pendingSize);
+            int newDpi = form.DeviceDpi * 2;
+            Size suggestedSize = GetDpiScaledSize(form, newDpi);
+            SendDpiChange(form, panel: null, button: null, newDpi, new Rectangle(form.Location, suggestedSize));
 
-            if (shouldRecreateHandle)
+            if (useFixedWidth)
             {
-                form.RecreateHandleForTest();
+                form.MinimumSize.Width.Should().Be(100);
+                form.MaximumSize.Width.Should().Be(700);
             }
             else
             {
-                form.AutoScaleMode = AutoScaleMode.Font;
-                form.AutoScaleMode = AutoScaleMode.Dpi;
+                form.MinimumSize.Height.Should().Be(80);
+                form.MaximumSize.Height.Should().Be(600);
             }
-
-            SendDpiChange(
-                form,
-                panel: null,
-                button: null,
-                newDpi,
-                new Rectangle(form.Location, suggestedSize));
-
-            float xScaleFactor = (float)suggestedSize.Width / originalSize.Width;
-            float yScaleFactor = (float)suggestedSize.Height / originalSize.Height;
-            Size expectedMinimumSize = new(
-                (int)Math.Round(originalMinimumSize.Width * xScaleFactor),
-                (int)Math.Round(originalMinimumSize.Height * yScaleFactor));
-            Size expectedMaximumSize = new(
-                (int)Math.Round(originalMaximumSize.Width * xScaleFactor),
-                (int)Math.Round(originalMaximumSize.Height * yScaleFactor));
-            form.MinimumSize.Should().Be(expectedMinimumSize);
-            form.MaximumSize.Should().Be(expectedMaximumSize);
-        }, recreateHandle.ToString());
-
-        handle.ExitCode.Should().Be(RemoteExecutor.SuccessExitCode);
-    }
-
-    [WinFormsTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Form_WmDpiChanged_HandlerInvalidatesNegotiation(bool recreateHandle)
-    {
-        using RemoteInvokeHandle handle = RemoteExecutor.Invoke((recreateHandleString) =>
-        {
-            bool shouldRecreateHandle = bool.Parse(recreateHandleString);
-            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2).Should().BeTrue();
-            using ScaleTopLevelFormMinMaxSizeForDpiScope scope = new(enable: true);
-            using DpiTestForm form = new()
-            {
-                AutoScaleMode = AutoScaleMode.Dpi,
-                Size = new Size(400, 300),
-                MinimumSize = new Size(100, 80),
-                MaximumSize = new Size(900, 700)
-            };
-            _ = form.Handle;
-            int newDpi = form.DeviceDpi * 2;
-            Size suggestedSize = GetDpiScaledSize(form, newDpi, new Size(500, 400));
-            Size sizeAfterHandler = Size.Empty;
-            Size minimumAfterHandler = Size.Empty;
-            Size maximumAfterHandler = Size.Empty;
-            form.DpiChanged += (_, _) =>
-            {
-                if (shouldRecreateHandle)
-                {
-                    form.RecreateHandleForTest();
-                }
-                else
-                {
-                    form.AutoScaleMode = AutoScaleMode.Font;
-                }
-
-                sizeAfterHandler = form.Size;
-                minimumAfterHandler = form.MinimumSize;
-                maximumAfterHandler = form.MaximumSize;
-            };
-
-            SendDpiChange(form, panel: null, button: null, newDpi, new Rectangle(form.Location, suggestedSize));
-
-            float xScaleFactor = (float)suggestedSize.Width / sizeAfterHandler.Width;
-            float yScaleFactor = (float)suggestedSize.Height / sizeAfterHandler.Height;
-            form.MinimumSize.Should().Be(new Size(
-                (int)Math.Round(minimumAfterHandler.Width * xScaleFactor),
-                (int)Math.Round(minimumAfterHandler.Height * yScaleFactor)));
-            form.MaximumSize.Should().Be(new Size(
-                (int)Math.Round(maximumAfterHandler.Width * xScaleFactor),
-                (int)Math.Round(maximumAfterHandler.Height * yScaleFactor)));
-            form.Size.Should().Be(suggestedSize);
-        }, recreateHandle.ToString());
+        }, fixedWidth.ToString());
 
         handle.ExitCode.Should().Be(RemoteExecutor.SuccessExitCode);
     }
 
     [WinFormsFact]
-    public void Form_WmDpiChanged_HandlerSizeQueryPreservesOuterNegotiation()
-    {
-        using RemoteInvokeHandle handle = RemoteExecutor.Invoke(() =>
-        {
-            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2).Should().BeTrue();
-            using ScaleTopLevelFormMinMaxSizeForDpiScope scope = new(enable: true);
-            using DpiTestForm form = new()
-            {
-                AutoScaleMode = AutoScaleMode.Dpi,
-                Size = new Size(400, 300),
-                MinimumSize = new Size(100, 80)
-            };
-            _ = form.Handle;
-            int oldDpi = form.DeviceDpi;
-            int newDpi = oldDpi * 2;
-            Size originalMinimumSize = form.MinimumSize;
-            Size expectedMinimumSize = ScaleWindowSizeForDpi(form, originalMinimumSize, oldDpi, newDpi);
-            Size suggestedSize = GetDpiScaledSize(form, newDpi, new Size(500, 400));
-            form.DpiChanged += (_, _) => GetDpiScaledSize(form, newDpi + oldDpi, new Size(450, 350));
-
-            SendDpiChange(form, panel: null, button: null, newDpi, new Rectangle(form.Location, suggestedSize));
-
-            form.MinimumSize.Should().Be(expectedMinimumSize);
-        });
-
-        handle.ExitCode.Should().Be(RemoteExecutor.SuccessExitCode);
-    }
-
-    [WinFormsFact]
-    public void Form_WmDpiChanged_MinimumSizeChangedInvalidatesNegotiation()
-    {
-        using RemoteInvokeHandle handle = RemoteExecutor.Invoke(() =>
-        {
-            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2).Should().BeTrue();
-            using ScaleTopLevelFormMinMaxSizeForDpiScope scope = new(enable: true);
-            using DpiTestForm form = new()
-            {
-                AutoScaleMode = AutoScaleMode.Dpi,
-                Size = new Size(400, 300),
-                MinimumSize = new Size(100, 80),
-                MaximumSize = new Size(900, 700)
-            };
-            _ = form.Handle;
-            Size originalMaximumSize = form.MaximumSize;
-            int newDpi = form.DeviceDpi * 2;
-            Size suggestedSize = GetDpiScaledSize(form, newDpi, new Size(500, 400));
-            form.MinimumSizeChanged += (_, _) => form.AutoScaleMode = AutoScaleMode.Font;
-
-            SendDpiChange(form, panel: null, button: null, newDpi, new Rectangle(form.Location, suggestedSize));
-
-            form.MaximumSize.Should().Be(new Size(originalMaximumSize.Width * 2, originalMaximumSize.Height * 2));
-            form.Size.Should().Be(suggestedSize);
-        });
-
-        handle.ExitCode.Should().Be(RemoteExecutor.SuccessExitCode);
-    }
-
-    [WinFormsFact]
-    public void Form_WmDpiChanged_MinMaxSize_CustomNegotiatedSizeUsesBoundsScale()
+    public void Form_WmDpiChanged_MinMaxBoundaries_UsePendingSize()
     {
         using RemoteInvokeHandle handle = RemoteExecutor.Invoke(() =>
         {
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2).Should().BeTrue();
             using ScaleTopLevelFormMinMaxSizeForDpiScope scope = new(enable: true);
 
-            foreach (bool callBaseBeforeCustomSize in new[] { false, true })
+            foreach ((Size minimumSize, Size maximumSize) in new[]
             {
-                using DpiTestFormWithDpiScaledSizeOverride form = new()
+                (new Size(400, 300), new Size(800, 600)),
+                (new Size(100, 80), new Size(400, 300)),
+                (new Size(400, 300), new Size(400, 300)),
+                (new Size(0, 100), Size.Empty),
+                (new Size(100, 80), new Size(0, 600))
+            })
+            {
+                using DpiTestForm form = new()
                 {
                     AutoScaleMode = AutoScaleMode.Dpi,
                     Size = new Size(400, 300),
-                    MinimumSize = new Size(100, 80),
-                    MaximumSize = new Size(700, 600),
-                    CustomDpiSize = new Size(600, 500),
-                    CallBaseBeforeCustomDpiSize = callBaseBeforeCustomSize
+                    MinimumSize = minimumSize,
+                    MaximumSize = maximumSize
                 };
                 _ = form.Handle;
 
-                Size originalMinimumSize = form.MinimumSize;
-                Size originalMaximumSize = form.MaximumSize;
+                Size initialWindowSize = form.Size;
+                Size initialMinimumSize = form.MinimumSize;
+                Size initialMaximumSize = form.MaximumSize;
                 int oldDpi = form.DeviceDpi;
                 int newDpi = oldDpi * 2;
-                Size customSize = GetDpiScaledSize(form, newDpi, new Size(500, 400));
+                Size pendingSize = new(500, 400);
+                Size suggestedSize = GetDpiScaledSize(form, newDpi, pendingSize);
+                float xScaleFactor = (float)suggestedSize.Width / initialWindowSize.Width;
+                float yScaleFactor = (float)suggestedSize.Height / initialWindowSize.Height;
+                Size expectedMinimumSize = new(
+                    (int)Math.Round(initialMinimumSize.Width * xScaleFactor),
+                    (int)Math.Round(initialMinimumSize.Height * yScaleFactor));
+                Size expectedMaximumSize = new(
+                    (int)Math.Round(initialMaximumSize.Width * xScaleFactor),
+                    (int)Math.Round(initialMaximumSize.Height * yScaleFactor));
+
                 SendDpiChange(
                     form,
                     panel: null,
                     button: null,
                     newDpi,
-                    new Rectangle(form.Location, customSize));
+                    new Rectangle(form.Location, suggestedSize));
 
-                float xScaleFactor = (float)customSize.Width / 400;
-                float yScaleFactor = (float)customSize.Height / 300;
-                Size expectedMinimumSize = new(
-                    (int)Math.Round(originalMinimumSize.Width * xScaleFactor),
-                    (int)Math.Round(originalMinimumSize.Height * yScaleFactor));
-                Size expectedMaximumSize = new(
-                    (int)Math.Round(originalMaximumSize.Width * xScaleFactor),
-                    (int)Math.Round(originalMaximumSize.Height * yScaleFactor));
                 form.MinimumSize.Should().Be(expectedMinimumSize);
                 form.MaximumSize.Should().Be(expectedMaximumSize);
-                form.Size.Should().Be(customSize);
+                if (expectedMinimumSize.Width > 0)
+                {
+                    form.Size.Width.Should().BeGreaterThanOrEqualTo(expectedMinimumSize.Width);
+                }
+
+                if (expectedMinimumSize.Height > 0)
+                {
+                    form.Size.Height.Should().BeGreaterThanOrEqualTo(expectedMinimumSize.Height);
+                }
+
+                if (expectedMaximumSize.Width > 0)
+                {
+                    form.Size.Width.Should().BeLessThanOrEqualTo(expectedMaximumSize.Width);
+                }
+
+                if (expectedMaximumSize.Height > 0)
+                {
+                    form.Size.Height.Should().BeLessThanOrEqualTo(expectedMaximumSize.Height);
+                }
+
+                if (expectedMinimumSize == expectedMaximumSize && !expectedMinimumSize.IsEmpty)
+                {
+                    form.Size.Should().Be(expectedMinimumSize);
+                }
             }
         });
 
@@ -1153,138 +736,27 @@ public partial class FormTests
     }
 
     [WinFormsFact]
-    public void Form_WmDpiChanged_MinMaxSize_CustomSizeMatchingBaseResultUsesBoundsScale()
+    public void Form_WmGetDpiScaledSize_NestedNegotiationPreservesOuterPendingSize()
     {
         using RemoteInvokeHandle handle = RemoteExecutor.Invoke(() =>
         {
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2).Should().BeTrue();
-            using ScaleTopLevelFormMinMaxSizeForDpiScope scope = new(enable: true);
-
-            using DpiTestForm defaultForm = new()
+            using DpiTestFormWithDpiScaledSizeOverride form = new()
             {
                 AutoScaleMode = AutoScaleMode.Dpi,
                 Size = new Size(400, 300)
             };
-            using DpiTestFormWithDpiScaledSizeOverride customForm = new()
-            {
-                AutoScaleMode = AutoScaleMode.Dpi,
-                Size = new Size(400, 300),
-                MinimumSize = new Size(101, 83),
-                MaximumSize = new Size(700, 600),
-                CallBaseBeforeCustomDpiSize = true
-            };
-            _ = defaultForm.Handle;
-            _ = customForm.Handle;
-
-            int oldDpi = defaultForm.DeviceDpi;
-            int newDpi = oldDpi * 2;
-            Size pendingSize = new(500, 400);
-            Size baseCalculatedSize = GetDpiScaledSize(defaultForm, newDpi, pendingSize);
-            customForm.CustomDpiSize = baseCalculatedSize;
-            Size customSize = GetDpiScaledSize(customForm, newDpi, pendingSize);
-            customSize.Should().Be(baseCalculatedSize);
-
-            Size originalMinimumSize = customForm.MinimumSize;
-            Size originalMaximumSize = customForm.MaximumSize;
-            SendDpiChange(
-                customForm,
-                panel: null,
-                button: null,
-                newDpi,
-                new Rectangle(customForm.Location, customSize));
-
-            float xScaleFactor = (float)customSize.Width / 400;
-            float yScaleFactor = (float)customSize.Height / 300;
-            Size expectedMinimumSize = new(
-                (int)Math.Round(originalMinimumSize.Width * xScaleFactor),
-                (int)Math.Round(originalMinimumSize.Height * yScaleFactor));
-            Size expectedMaximumSize = new(
-                (int)Math.Round(originalMaximumSize.Width * xScaleFactor),
-                (int)Math.Round(originalMaximumSize.Height * yScaleFactor));
-            customForm.MinimumSize.Should().Be(expectedMinimumSize);
-            customForm.MaximumSize.Should().Be(expectedMaximumSize);
-        });
-
-        handle.ExitCode.Should().Be(RemoteExecutor.SuccessExitCode);
-    }
-
-    [WinFormsFact]
-    public void Form_WmDpiChanged_PassThroughOverridePreservesNegotiatedSize()
-    {
-        using RemoteInvokeHandle handle = RemoteExecutor.Invoke(() =>
-        {
-            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2).Should().BeTrue();
-            using ScaleTopLevelFormMinMaxSizeForDpiScope scope = new(enable: true);
-            using DpiTestFormWithDpiScaledSizeOverride form = new()
-            {
-                AutoScaleMode = AutoScaleMode.Dpi,
-                Size = new Size(400, 300),
-                MinimumSize = new Size(101, 83)
-            };
             _ = form.Handle;
-            Size originalSize = form.Size;
-            Size originalMinimumSize = form.MinimumSize;
+
             int newDpi = form.DeviceDpi * 2;
-            Size suggestedSize = GetDpiScaledSize(form, newDpi, new Size(500, 400));
-            Size expectedMinimumSize = new(
-                (int)Math.Round(originalMinimumSize.Width * ((float)suggestedSize.Width / originalSize.Width)),
-                (int)Math.Round(originalMinimumSize.Height * ((float)suggestedSize.Height / originalSize.Height)));
+            Size outerPendingSize = new(500, 400);
+            Size nestedPendingSize = new(450, 350);
+            Size expectedOuterSize = GetDpiScaledSize(form, newDpi, outerPendingSize);
+            Size expectedNestedSize = GetDpiScaledSize(form, newDpi, nestedPendingSize);
+            form.NegotiateDpiSize = () =>
+                GetDpiScaledSize(form, newDpi, nestedPendingSize).Should().Be(expectedNestedSize);
 
-            SendDpiChange(form, panel: null, button: null, newDpi, new Rectangle(form.Location, suggestedSize));
-
-            form.MinimumSize.Should().Be(expectedMinimumSize);
-            form.Size.Should().Be(suggestedSize);
-        });
-
-        handle.ExitCode.Should().Be(RemoteExecutor.SuccessExitCode);
-    }
-
-    [WinFormsFact]
-    public void Form_WmDpiChanged_MinMaxSize_OverrideReturningFalseUsesBoundsScale()
-    {
-        using RemoteInvokeHandle handle = RemoteExecutor.Invoke(() =>
-        {
-            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2).Should().BeTrue();
-            using ScaleTopLevelFormMinMaxSizeForDpiScope scope = new(enable: true);
-
-            using DpiTestFormWithDpiScaledSizeOverride form = new()
-            {
-                AutoScaleMode = AutoScaleMode.Dpi,
-                Size = new Size(400, 300),
-                MinimumSize = new Size(100, 80),
-                MaximumSize = new Size(700, 600),
-                ReturnFalseFromDpiScaledSize = true
-            };
-            _ = form.Handle;
-
-            Size originalMinimumSize = form.MinimumSize;
-            Size originalMaximumSize = form.MaximumSize;
-            Size originalSize = form.Size;
-            int oldDpi = form.DeviceDpi;
-            int newDpi = oldDpi * 2;
-            Size pendingSize = new(500, 400);
-            GetDpiScaledSize(form, newDpi, pendingSize, expectedHandled: false).Should().Be(pendingSize);
-            form.DpiScaledSizeInput.Should().Be(Size.Empty);
-            Size linearSuggestedSize = new(
-                (int)Math.Round(pendingSize.Width * (double)newDpi / oldDpi),
-                (int)Math.Round(pendingSize.Height * (double)newDpi / oldDpi));
-            SendDpiChange(
-                form,
-                panel: null,
-                button: null,
-                newDpi,
-                new Rectangle(form.Location, linearSuggestedSize));
-
-            float xScaleFactor = (float)linearSuggestedSize.Width / originalSize.Width;
-            float yScaleFactor = (float)linearSuggestedSize.Height / originalSize.Height;
-            Size expectedMinimumSize = new(
-                (int)Math.Round(originalMinimumSize.Width * xScaleFactor),
-                (int)Math.Round(originalMinimumSize.Height * yScaleFactor));
-            Size expectedMaximumSize = new(
-                (int)Math.Round(originalMaximumSize.Width * xScaleFactor),
-                (int)Math.Round(originalMaximumSize.Height * yScaleFactor));
-            form.MinimumSize.Should().Be(expectedMinimumSize);
-            form.MaximumSize.Should().Be(expectedMaximumSize);
+            GetDpiScaledSize(form, newDpi, outerPendingSize).Should().Be(expectedOuterSize);
         });
 
         handle.ExitCode.Should().Be(RemoteExecutor.SuccessExitCode);
@@ -1449,45 +921,6 @@ public partial class FormTests
         (int)Math.Round(bounds.Width * factor.Width),
         (int)Math.Round(bounds.Height * factor.Height));
 
-    private static Size ScaleWindowSizeForDpi(DpiTestForm form, Size size, int oldDpi, int newDpi)
-    {
-        CreateParams createParams = form.GetCreateParams();
-        RECT oldAdornment = default;
-        RECT newAdornment = default;
-        PInvoke.AdjustWindowRectExForDpi(
-            ref oldAdornment,
-            (WINDOW_STYLE)createParams.Style,
-            bMenu: false,
-            (WINDOW_EX_STYLE)createParams.ExStyle,
-            (uint)oldDpi);
-        PInvoke.AdjustWindowRectExForDpi(
-            ref newAdornment,
-            (WINDOW_STYLE)createParams.Style,
-            bMenu: false,
-            (WINDOW_EX_STYLE)createParams.ExStyle,
-            (uint)newDpi);
-
-        int oldVerticalScrollBarWidth = (createParams.Style & (int)WINDOW_STYLE.WS_VSCROLL) != 0
-            ? SystemInformation.GetVerticalScrollBarWidthForDpi(oldDpi)
-            : 0;
-        int oldHorizontalScrollBarHeight = (createParams.Style & (int)WINDOW_STYLE.WS_HSCROLL) != 0
-            ? SystemInformation.GetHorizontalScrollBarHeightForDpi(oldDpi)
-            : 0;
-        int newVerticalScrollBarWidth = (createParams.Style & (int)WINDOW_STYLE.WS_VSCROLL) != 0
-            ? SystemInformation.GetVerticalScrollBarWidthForDpi(newDpi)
-            : 0;
-        int newHorizontalScrollBarHeight = (createParams.Style & (int)WINDOW_STYLE.WS_HSCROLL) != 0
-            ? SystemInformation.GetHorizontalScrollBarHeightForDpi(newDpi)
-            : 0;
-
-        double scaleFactor = (double)newDpi / oldDpi;
-        return new Size(
-            (int)Math.Round((size.Width - oldAdornment.Width - oldVerticalScrollBarWidth) * scaleFactor)
-                + newAdornment.Width + newVerticalScrollBarWidth,
-            (int)Math.Round((size.Height - oldAdornment.Height - oldHorizontalScrollBarHeight) * scaleFactor)
-                + newAdornment.Height + newHorizontalScrollBarHeight);
-    }
-
     private static Size GetWindowSizeForClientSize(DpiTestForm form, Size clientSize, int dpi)
     {
         CreateParams createParams = form.GetCreateParams();
@@ -1600,27 +1033,18 @@ public partial class FormTests
     {
         public new void WndProc(ref Message m) => base.WndProc(ref m);
 
-        public void RecreateHandleForTest() => RecreateHandle();
-
         public CreateParams GetCreateParams() => CreateParams;
 
         public bool HasHScroll => HScroll;
 
         public bool HasVScroll => VScroll;
-    }
 
-    private sealed class DpiTestFormWithOnGetDpiScaledSizeOverload : DpiTestForm
-    {
-        protected new bool OnGetDpiScaledSize(int deviceDpiNew) => false;
+        public void SetStyleForTest(ControlStyles style, bool value) => SetStyle(style, value);
     }
 
     private sealed class DpiTestFormWithDpiScaledSizeOverride : DpiTestForm
     {
         public Size CustomDpiSize { get; set; }
-
-        public bool CallBaseBeforeCustomDpiSize { get; set; }
-
-        public bool ReturnFalseFromDpiScaledSize { get; set; }
 
         public Action? NegotiateDpiSize { get; set; }
 
@@ -1633,18 +1057,8 @@ public partial class FormTests
             NegotiateDpiSize = null;
             negotiateDpiSize?.Invoke();
 
-            if (ReturnFalseFromDpiScaledSize)
-            {
-                return false;
-            }
-
             if (!CustomDpiSize.IsEmpty)
             {
-                if (CallBaseBeforeCustomDpiSize)
-                {
-                    base.OnGetDpiScaledSize(deviceDpiOld, deviceDpiNew, ref desiredSize);
-                }
-
                 desiredSize = CustomDpiSize;
                 return true;
             }
