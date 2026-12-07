@@ -1,4 +1,4 @@
-﻿// Licensed to the .NET Foundation under one or more agreements.
+// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.ComponentModel;
@@ -2952,6 +2952,35 @@ public partial class GraphicsTests
         }
     }
 
+    private static unsafe void AssertBitmapsEqual(Bitmap expected, Bitmap actual)
+    {
+        Assert.Equal(expected.Size, actual.Size);
+
+        BitmapData expectedData = expected.LockBits(default, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        try
+        {
+            BitmapData actualData = actual.LockBits(default, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                ReadOnlySpan<byte> expectedPixels = new(
+                    (byte*)expectedData.Scan0,
+                    expectedData.Stride * expectedData.Height);
+                ReadOnlySpan<byte> actualPixels = new(
+                    (byte*)actualData.Scan0,
+                    actualData.Stride * actualData.Height);
+                Assert.True(expectedPixels.SequenceEqual(actualPixels));
+            }
+            finally
+            {
+                actual.UnlockBits(actualData);
+            }
+        }
+        finally
+        {
+            expected.UnlockBits(expectedData);
+        }
+    }
+
 #if NET9_0_OR_GREATER
     [Fact]
     public void Graphics_DrawRoundedRectangle_Integer()
@@ -2987,6 +3016,291 @@ public partial class GraphicsTests
         using Graphics graphics = Graphics.FromImage(bitmap);
         graphics.FillRoundedRectangle(Brushes.Green, new RectangleF(0, 0, 10, 10), new(2, 2));
         VerifyBitmapNotEmpty(bitmap);
+    }
+
+    [Fact]
+    public void Graphics_DrawRoundedRectangle_AntiAliasesDefaultRenderingAndRestoresModes()
+    {
+        using Bitmap bitmap = new(64, 48);
+        using Graphics graphics = Graphics.FromImage(bitmap);
+        using Pen expectedPen = new(Color.Black, 6) { Alignment = PenAlignment.Inset };
+        using Pen pen = new(Color.Black, 6);
+        RectangleF rect = new(5, 5, 54, 38);
+        SizeF radius = new(20, 20);
+        graphics.Clear(Color.White);
+        graphics.SmoothingMode = SmoothingMode.Default;
+        graphics.PixelOffsetMode = PixelOffsetMode.Default;
+        SmoothingMode originalSmoothingMode = graphics.SmoothingMode;
+        PixelOffsetMode originalPixelOffsetMode = graphics.PixelOffsetMode;
+
+        using Bitmap expectedBitmap = new(64, 48);
+        using Graphics expectedGraphics = Graphics.FromImage(expectedBitmap);
+        expectedGraphics.Clear(Color.White);
+        expectedGraphics.SmoothingMode = SmoothingMode.AntiAlias;
+        expectedGraphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        using GraphicsPath path = new();
+        path.AddRoundedRectangle(rect, radius);
+        expectedGraphics.DrawPath(expectedPen, path);
+
+        graphics.DrawRoundedRectangle(pen, rect, radius);
+
+        AssertBitmapsEqual(expectedBitmap, bitmap);
+        Assert.Equal(PenAlignment.Center, pen.Alignment);
+        Assert.Equal(originalSmoothingMode, graphics.SmoothingMode);
+        Assert.Equal(originalPixelOffsetMode, graphics.PixelOffsetMode);
+    }
+
+    [Fact]
+    public void Graphics_FillRoundedRectangle_AntiAliasesDefaultRenderingAndRestoresModes()
+    {
+        using Bitmap bitmap = new(64, 48);
+        using Graphics graphics = Graphics.FromImage(bitmap);
+        RectangleF rect = new(5, 5, 54, 38);
+        SizeF radius = new(20, 20);
+        graphics.Clear(Color.White);
+        graphics.SmoothingMode = SmoothingMode.Default;
+        graphics.PixelOffsetMode = PixelOffsetMode.Default;
+        SmoothingMode originalSmoothingMode = graphics.SmoothingMode;
+        PixelOffsetMode originalPixelOffsetMode = graphics.PixelOffsetMode;
+
+        using Bitmap expectedBitmap = new(64, 48);
+        using Graphics expectedGraphics = Graphics.FromImage(expectedBitmap);
+        expectedGraphics.Clear(Color.White);
+        expectedGraphics.SmoothingMode = SmoothingMode.AntiAlias;
+        expectedGraphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        using GraphicsPath path = new();
+        path.AddRoundedRectangle(rect, radius);
+        expectedGraphics.FillPath(Brushes.Black, path);
+
+        graphics.FillRoundedRectangle(Brushes.Black, rect, radius);
+
+        AssertBitmapsEqual(expectedBitmap, bitmap);
+        Assert.Equal(originalSmoothingMode, graphics.SmoothingMode);
+        Assert.Equal(originalPixelOffsetMode, graphics.PixelOffsetMode);
+    }
+
+    [Fact]
+    public void Graphics_DrawRoundedRectangle_UsesCallerSmoothingAndRestoresDefaultOffset()
+    {
+        using Bitmap expectedBitmap = new(64, 48);
+        using Graphics expectedGraphics = Graphics.FromImage(expectedBitmap);
+        using Pen expectedPen = new(Color.Black, 6) { Alignment = PenAlignment.Inset };
+        using Pen pen = new(Color.Black, 6);
+        RectangleF rect = new(5, 5, 54, 38);
+        SizeF radius = new(20, 20);
+        expectedGraphics.SmoothingMode = SmoothingMode.AntiAlias;
+        expectedGraphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        using GraphicsPath path = new();
+        path.AddRoundedRectangle(rect, radius);
+        expectedGraphics.DrawPath(expectedPen, path);
+
+        using Bitmap actualBitmap = new(64, 48);
+        using Graphics graphics = Graphics.FromImage(actualBitmap);
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        graphics.PixelOffsetMode = PixelOffsetMode.Default;
+        graphics.DrawRoundedRectangle(pen, rect, radius);
+
+        Assert.Equal(SmoothingMode.AntiAlias, graphics.SmoothingMode);
+        Assert.Equal(PixelOffsetMode.Default, graphics.PixelOffsetMode);
+        Assert.Equal(PenAlignment.Center, pen.Alignment);
+        AssertBitmapsEqual(expectedBitmap, actualBitmap);
+    }
+
+    [Fact]
+    public void Graphics_FillRoundedRectangle_UsesCallerSmoothingAndRestoresDefaultOffset()
+    {
+        using Bitmap expectedBitmap = new(64, 48);
+        using Graphics expectedGraphics = Graphics.FromImage(expectedBitmap);
+        RectangleF rect = new(5, 5, 54, 38);
+        SizeF radius = new(20, 20);
+        expectedGraphics.SmoothingMode = SmoothingMode.AntiAlias;
+        expectedGraphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        using GraphicsPath path = new();
+        path.AddRoundedRectangle(rect, radius);
+        expectedGraphics.FillPath(Brushes.Black, path);
+
+        using Bitmap actualBitmap = new(64, 48);
+        using Graphics graphics = Graphics.FromImage(actualBitmap);
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        graphics.PixelOffsetMode = PixelOffsetMode.Default;
+        graphics.FillRoundedRectangle(Brushes.Black, rect, radius);
+
+        Assert.Equal(SmoothingMode.AntiAlias, graphics.SmoothingMode);
+        Assert.Equal(PixelOffsetMode.Default, graphics.PixelOffsetMode);
+        AssertBitmapsEqual(expectedBitmap, actualBitmap);
+    }
+
+    [Fact]
+    public void Graphics_DrawRoundedRectangle_TemporarilyAntialiasesAndRestoresExplicitModes()
+    {
+        using Bitmap expectedBitmap = new(64, 48);
+        using Graphics expectedGraphics = Graphics.FromImage(expectedBitmap);
+        using Pen expectedPen = new(Color.Black, 6) { Alignment = PenAlignment.Inset };
+        using Pen pen = new(Color.Black, 6);
+        RectangleF rect = new(5, 5, 54, 38);
+        SizeF radius = new(20, 20);
+        expectedGraphics.SmoothingMode = SmoothingMode.AntiAlias;
+        expectedGraphics.PixelOffsetMode = PixelOffsetMode.Half;
+        using GraphicsPath path = new();
+        path.AddRoundedRectangle(rect, radius);
+        expectedGraphics.DrawPath(expectedPen, path);
+
+        using Bitmap actualBitmap = new(64, 48);
+        using Graphics graphics = Graphics.FromImage(actualBitmap);
+        graphics.SmoothingMode = SmoothingMode.None;
+        graphics.PixelOffsetMode = PixelOffsetMode.Half;
+        graphics.DrawRoundedRectangle(pen, rect, radius);
+
+        Assert.Equal(SmoothingMode.None, graphics.SmoothingMode);
+        Assert.Equal(PixelOffsetMode.Half, graphics.PixelOffsetMode);
+        Assert.Equal(PenAlignment.Center, pen.Alignment);
+        AssertBitmapsEqual(expectedBitmap, actualBitmap);
+    }
+
+    [Fact]
+    public void Graphics_FillRoundedRectangle_TemporarilyAntialiasesAndRestoresExplicitModes()
+    {
+        using Bitmap expectedBitmap = new(64, 48);
+        using Graphics expectedGraphics = Graphics.FromImage(expectedBitmap);
+        RectangleF rect = new(5, 5, 54, 38);
+        SizeF radius = new(20, 20);
+        expectedGraphics.SmoothingMode = SmoothingMode.AntiAlias;
+        expectedGraphics.PixelOffsetMode = PixelOffsetMode.None;
+        using GraphicsPath path = new();
+        path.AddRoundedRectangle(rect, radius);
+        expectedGraphics.FillPath(Brushes.Black, path);
+
+        using Bitmap actualBitmap = new(64, 48);
+        using Graphics graphics = Graphics.FromImage(actualBitmap);
+        graphics.SmoothingMode = SmoothingMode.None;
+        graphics.PixelOffsetMode = PixelOffsetMode.None;
+        graphics.FillRoundedRectangle(Brushes.Black, rect, radius);
+
+        Assert.Equal(SmoothingMode.None, graphics.SmoothingMode);
+        Assert.Equal(PixelOffsetMode.None, graphics.PixelOffsetMode);
+        AssertBitmapsEqual(expectedBitmap, actualBitmap);
+    }
+
+    [Theory]
+    [InlineData(4f, 2f, 120f, 60f)]
+    [InlineData(16f, 4f, 120f, 60f)]
+    [InlineData(10f, 8f, 12f, 12f)]
+    public void Graphics_DrawRoundedRectangle_PreservesSmallShapeGeometry(
+        float penWidth,
+        float radius,
+        float width,
+        float height)
+    {
+        using Bitmap expectedBitmap = new((int)width + 12, (int)height + 12);
+        using Graphics expectedGraphics = Graphics.FromImage(expectedBitmap);
+        using Pen expectedPen = new(Color.Black, penWidth) { Alignment = PenAlignment.Inset };
+        using Pen pen = new(Color.Black, penWidth);
+        RectangleF rect = new(6, 6, width, height);
+        SizeF cornerRadius = new(radius, radius);
+        expectedGraphics.SmoothingMode = SmoothingMode.AntiAlias;
+        expectedGraphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        using GraphicsPath path = new();
+        path.AddRoundedRectangle(rect, cornerRadius);
+        expectedGraphics.DrawPath(expectedPen, path);
+
+        using Bitmap actualBitmap = new((int)width + 12, (int)height + 12);
+        using Graphics graphics = Graphics.FromImage(actualBitmap);
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        graphics.DrawRoundedRectangle(pen, rect, cornerRadius);
+
+        AssertBitmapsEqual(expectedBitmap, actualBitmap);
+        VerifyBitmapNotEmpty(actualBitmap);
+        Assert.Equal(PenAlignment.Center, pen.Alignment);
+    }
+
+    [Theory]
+    [InlineData(PenAlignment.Center)]
+    [InlineData(PenAlignment.Inset)]
+    public void Graphics_DrawRoundedRectangle_StaysWithinBounds_Integer(PenAlignment penAlignment)
+    {
+        VerifyRoundedRectangleStaysWithinBounds(useIntegerOverload: true, penAlignment: penAlignment);
+    }
+
+    [Theory]
+    [InlineData(PenAlignment.Center)]
+    [InlineData(PenAlignment.Inset)]
+    public void Graphics_DrawRoundedRectangle_StaysWithinBounds_Float(PenAlignment penAlignment)
+    {
+        VerifyRoundedRectangleStaysWithinBounds(useIntegerOverload: false, penAlignment: penAlignment);
+    }
+
+    private static void VerifyRoundedRectangleStaysWithinBounds(bool useIntegerOverload, PenAlignment penAlignment)
+    {
+        const int width = 200;
+        const int height = 100;
+        RectangleF rect = new(0, 0, width, height);
+        SizeF radius = new(24, 24);
+
+        using Bitmap expectedBitmap = new(width, height);
+        using Graphics expectedGraphics = Graphics.FromImage(expectedBitmap);
+        expectedGraphics.Clear(Color.White);
+        expectedGraphics.SmoothingMode = SmoothingMode.AntiAlias;
+        expectedGraphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        using Pen expectedPen = new(Color.Black, 4) { Alignment = PenAlignment.Inset };
+        using GraphicsPath path = new();
+        path.AddRoundedRectangle(rect, radius);
+        expectedGraphics.DrawPath(expectedPen, path);
+        AssertRoundedRectangleTouchesBitmapEdges(expectedBitmap);
+
+        using Bitmap actualBitmap = new(width, height);
+        using Graphics graphics = Graphics.FromImage(actualBitmap);
+        graphics.Clear(Color.White);
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        using Pen pen = new(Color.Black, 4) { Alignment = penAlignment };
+
+        if (useIntegerOverload)
+        {
+            graphics.DrawRoundedRectangle(pen, new Rectangle(0, 0, width, height), new Size(24, 24));
+        }
+        else
+        {
+            graphics.DrawRoundedRectangle(pen, rect, radius);
+        }
+
+        Assert.Equal(penAlignment, pen.Alignment);
+        AssertRoundedRectangleTouchesBitmapEdges(actualBitmap);
+        AssertBitmapsEqual(expectedBitmap, actualBitmap);
+    }
+
+    private static void AssertRoundedRectangleTouchesBitmapEdges(Bitmap bitmap)
+    {
+        Assert.True(bitmap.GetPixel(bitmap.Width / 2, 0).R < byte.MaxValue);
+        Assert.True(bitmap.GetPixel(bitmap.Width / 2, bitmap.Height - 1).R < byte.MaxValue);
+        Assert.True(bitmap.GetPixel(0, bitmap.Height / 2).R < byte.MaxValue);
+        Assert.True(bitmap.GetPixel(bitmap.Width - 1, bitmap.Height / 2).R < byte.MaxValue);
+    }
+
+    [Fact]
+    public void Graphics_DrawRoundedRectangle_ValidatesPenBeforeSavingGraphicsState()
+    {
+        using Bitmap bitmap = new(20, 20);
+        Graphics graphics = Graphics.FromImage(bitmap);
+        graphics.Dispose();
+
+        ArgumentNullException exception = Assert.Throws<ArgumentNullException>(
+            () => graphics.DrawRoundedRectangle(null!, new RectangleF(2, 2, 16, 16), new SizeF(4, 4)));
+
+        Assert.Equal("pen", exception.ParamName);
+    }
+
+    [Fact]
+    public void Graphics_FillRoundedRectangle_ValidatesBrushBeforeSavingGraphicsState()
+    {
+        using Bitmap bitmap = new(20, 20);
+        Graphics graphics = Graphics.FromImage(bitmap);
+        graphics.Dispose();
+
+        ArgumentNullException exception = Assert.Throws<ArgumentNullException>(
+            () => graphics.FillRoundedRectangle(null!, new RectangleF(2, 2, 16, 16), new SizeF(4, 4)));
+
+        Assert.Equal("brush", exception.ParamName);
     }
 #endif
 }

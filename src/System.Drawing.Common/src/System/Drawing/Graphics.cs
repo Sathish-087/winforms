@@ -728,11 +728,54 @@ public sealed unsafe partial class Graphics : MarshalByRefObject, IDisposable, I
     /// <param name="pen">The <see cref="Pen"/> to draw the outline with.</param>
     /// <param name="rect">The bounds of the rounded rectangle.</param>
     /// <param name="radius">The radius width and height used to round the corners of the rectangle.</param>
+    /// <remarks>
+    ///  <para>This method temporarily requests anti-aliased rendering regardless of the current smoothing mode. If
+    ///  the current pixel offset mode is <see cref="PixelOffsetMode.Default"/>,
+    ///  <see cref="PixelOffsetMode.HighQuality"/> is used during drawing. The original modes are restored.</para>
+    ///  <para>When <paramref name="pen"/> uses <see cref="PenAlignment.Center"/>, the stroke is drawn
+    ///  with an inset-aligned copy of the pen so it remains within <paramref name="rect"/>. The supplied pen is not
+    ///  modified. Other pen alignments are honored as supplied.</para>
+    /// </remarks>
     public void DrawRoundedRectangle(Pen pen, RectangleF rect, SizeF radius)
     {
         using GraphicsPath path = new();
         path.AddRoundedRectangle(rect, radius);
-        DrawPath(pen, path);
+        ArgumentNullException.ThrowIfNull(pen);
+
+        using Pen? insetPen = pen.Alignment == PenAlignment.Center ? (Pen)pen.Clone() : null;
+        insetPen?.Alignment = PenAlignment.Inset;
+
+        Drawing2D.SmoothingMode previousSmoothingMode = SmoothingMode;
+        PixelOffsetMode previousPixelOffsetMode = PixelOffsetMode;
+        bool useDefaultPixelOffsetMode = previousPixelOffsetMode == PixelOffsetMode.Default;
+        bool changeSmoothingMode = previousSmoothingMode != Drawing2D.SmoothingMode.AntiAlias;
+
+        try
+        {
+            if (changeSmoothingMode)
+            {
+                SmoothingMode = Drawing2D.SmoothingMode.AntiAlias;
+            }
+
+            if (useDefaultPixelOffsetMode)
+            {
+                PixelOffsetMode = PixelOffsetMode.HighQuality;
+            }
+
+            DrawPath(insetPen ?? pen, path);
+        }
+        finally
+        {
+            if (changeSmoothingMode)
+            {
+                SmoothingMode = previousSmoothingMode;
+            }
+
+            if (useDefaultPixelOffsetMode)
+            {
+                PixelOffsetMode = previousPixelOffsetMode;
+            }
+        }
     }
 #endif
 
@@ -1202,11 +1245,48 @@ public sealed unsafe partial class Graphics : MarshalByRefObject, IDisposable, I
     /// <param name="brush">The <see cref="Brush"/> to fill the rounded rectangle with.</param>
     /// <param name="rect">The bounds of the rounded rectangle.</param>
     /// <param name="radius">The radius width and height used to round the corners of the rectangle.</param>
+    /// <remarks>
+    ///  <para>This method temporarily requests anti-aliased rendering regardless of the current smoothing mode. If
+    ///  the current pixel offset mode is <see cref="PixelOffsetMode.Default"/>,
+    ///  <see cref="PixelOffsetMode.HighQuality"/> is used during filling. The original modes are restored.</para>
+    /// </remarks>
     public void FillRoundedRectangle(Brush brush, RectangleF rect, SizeF radius)
     {
         using GraphicsPath path = new();
         path.AddRoundedRectangle(rect, radius);
-        FillPath(brush, path);
+        ArgumentNullException.ThrowIfNull(brush);
+
+        Drawing2D.SmoothingMode previousSmoothingMode = SmoothingMode;
+        PixelOffsetMode previousPixelOffsetMode = PixelOffsetMode;
+        bool useDefaultPixelOffsetMode = previousPixelOffsetMode == PixelOffsetMode.Default;
+        bool changeSmoothingMode = previousSmoothingMode != Drawing2D.SmoothingMode.AntiAlias;
+
+        try
+        {
+            if (changeSmoothingMode)
+            {
+                SmoothingMode = Drawing2D.SmoothingMode.AntiAlias;
+            }
+
+            if (useDefaultPixelOffsetMode)
+            {
+                PixelOffsetMode = PixelOffsetMode.HighQuality;
+            }
+
+            FillPath(brush, path);
+        }
+        finally
+        {
+            if (changeSmoothingMode)
+            {
+                SmoothingMode = previousSmoothingMode;
+            }
+
+            if (useDefaultPixelOffsetMode)
+            {
+                PixelOffsetMode = previousPixelOffsetMode;
+            }
+        }
     }
 #endif
 
