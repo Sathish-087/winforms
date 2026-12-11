@@ -1,4 +1,4 @@
-﻿// Licensed to the .NET Foundation under one or more agreements.
+// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.ComponentModel;
@@ -17,6 +17,7 @@ public class DataGridViewBand : DataGridViewElement, ICloneable, IDisposable
     private static readonly int s_propDividerThickness = PropertyStore.CreateKey();
     private static readonly int s_propHeaderCell = PropertyStore.CreateKey();
     private static readonly int s_propUserData = PropertyStore.CreateKey();
+    private WeakEventHandler<DataGridViewBand>? _contextMenuStripDisposedSubscription;
 
     internal const int MinBandThickness = 2;
     internal const int MaxBandThickness = 65536;
@@ -61,8 +62,15 @@ public class DataGridViewBand : DataGridViewElement, ICloneable, IDisposable
             ContextMenuStrip? oldValue = Properties.AddOrRemoveValue(s_propContextMenuStrip, value);
             if (oldValue != value)
             {
-                oldValue?.Disposed -= DetachContextMenuStrip;
-                value?.Disposed += DetachContextMenuStrip;
+                _contextMenuStripDisposedSubscription?.Unsubscribe();
+                _contextMenuStripDisposedSubscription = null;
+
+                if (value is not null)
+                {
+                    _contextMenuStripDisposedSubscription = new WeakEventHandler<DataGridViewBand>(this, static band => band.DetachContextMenuStrip());
+                    _contextMenuStripDisposedSubscription.Subscribe(value);
+                }
+
                 DataGridView?.OnBandContextMenuStripChanged(this);
             }
         }
@@ -738,10 +746,7 @@ public class DataGridViewBand : DataGridViewElement, ICloneable, IDisposable
         }
     }
 
-    private void DetachContextMenuStrip(object? sender, EventArgs e)
-    {
-        ContextMenuStripInternal = null;
-    }
+    private void DetachContextMenuStrip() => ContextMenuStripInternal = null;
 
     public void Dispose()
     {
@@ -753,8 +758,8 @@ public class DataGridViewBand : DataGridViewElement, ICloneable, IDisposable
     {
         if (disposing)
         {
-            ContextMenuStrip? contextMenuStrip = ContextMenuStripInternal;
-            contextMenuStrip?.Disposed -= DetachContextMenuStrip;
+            _contextMenuStripDisposedSubscription?.Unsubscribe();
+            _contextMenuStripDisposedSubscription = null;
         }
 
         // If you are adding releasing unmanaged resources code here (disposing == false),

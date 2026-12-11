@@ -6,6 +6,7 @@
 using System.ComponentModel;
 using System.Drawing;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 
 namespace System.Windows.Forms.Tests;
 
@@ -240,6 +241,66 @@ public class DataGridViewRowTests
         Assert.Null(row.ContextMenuStrip);
     }
 
+    [WinFormsFact]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public void DataGridViewRow_ContextMenuStrip_RepeatedDeadRowsAreCollectible()
+    {
+        using ContextMenuStrip menu = new();
+        WeakReference[] rowReferences = CreateRowsWithContextMenuStrip(menu, 100);
+
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+        GC.WaitForPendingFinalizers();
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+
+        using DataGridViewRow liveRow = new()
+        {
+            ContextMenuStrip = menu
+        };
+
+        Assert.All(rowReferences, weakReference => Assert.False(weakReference.IsAlive));
+        Assert.Same(menu, liveRow.ContextMenuStrip);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference[] CreateRowsWithContextMenuStrip(ContextMenuStrip menu, int count)
+    {
+        WeakReference[] references = new WeakReference[count];
+
+        for (int i = 0; i < count; i++)
+        {
+            DataGridViewRow row = new()
+            {
+                ContextMenuStrip = menu
+            };
+            references[i] = new WeakReference(row);
+        }
+
+        return references;
+    }
+    [WinFormsFact]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public void DataGridViewRow_ContextMenuStrip_DoesNotRootRow()
+    {
+        using ContextMenuStrip menu = new();
+        WeakReference rowReference = CreateRowWithContextMenuStrip(menu);
+
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+        GC.WaitForPendingFinalizers();
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+
+        Assert.False(rowReference.IsAlive);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference CreateRowWithContextMenuStrip(ContextMenuStrip menu)
+    {
+        DataGridViewRow row = new()
+        {
+            ContextMenuStrip = menu
+        };
+
+        return new WeakReference(row);
+    }
     [WinFormsFact]
     public void DataGridViewRow_ContextMenuStrip_SetDisposeOld_RemovesContextMenuStrip()
     {

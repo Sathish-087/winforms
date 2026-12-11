@@ -214,6 +214,7 @@ public unsafe partial class Control :
     private static readonly int s_backgroundImageLayoutProperty = PropertyStore.CreateKey();
 
     private static readonly int s_contextMenuStripProperty = PropertyStore.CreateKey();
+    private WeakEventHandler<Control>? _contextMenuStripDisposedSubscription;
     private static readonly int s_autoScrollOffsetProperty = PropertyStore.CreateKey();
     private static readonly int s_useCompatibleTextRenderingProperty = PropertyStore.CreateKey();
 
@@ -1521,8 +1522,14 @@ public unsafe partial class Control :
                 return;
             }
 
-            oldValue?.Disposed -= DetachContextMenuStrip;
-            value?.Disposed += DetachContextMenuStrip;
+            _contextMenuStripDisposedSubscription?.Unsubscribe();
+            _contextMenuStripDisposedSubscription = null;
+
+            if (value is not null)
+            {
+                _contextMenuStripDisposedSubscription = new WeakEventHandler<Control>(this, static control => control.DetachContextMenuStrip());
+                _contextMenuStripDisposedSubscription.Subscribe(value);
+            }
 
             OnContextMenuStripChanged(EventArgs.Empty);
         }
@@ -1868,7 +1875,7 @@ public unsafe partial class Control :
     /// </summary>
     protected virtual Size DefaultSize => Size.Empty;
 
-    private void DetachContextMenuStrip(object? sender, EventArgs e) => ContextMenuStrip = null;
+    private void DetachContextMenuStrip() => ContextMenuStrip = null;
 
     /// <summary>
     ///  Dpi value either for the primary screen or for the monitor where the top-level parent is displayed when
@@ -5006,11 +5013,8 @@ public unsafe partial class Control :
             }
         }
 
-        // Unsubscribes from the Disposed event of the ContextMenuStrip.
-        if (Properties?.TryGetValue(s_contextMenuStripProperty, out ContextMenuStrip? menu) == true)
-        {
-            menu.Disposed -= DetachContextMenuStrip;
-        }
+        _contextMenuStripDisposedSubscription?.Unsubscribe();
+        _contextMenuStripDisposedSubscription = null;
 
         ReflectParent = null;
 

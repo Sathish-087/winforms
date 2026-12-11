@@ -1,4 +1,4 @@
-﻿// Licensed to the .NET Foundation under one or more agreements.
+// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.ComponentModel;
@@ -37,6 +37,7 @@ public abstract partial class DataGridViewCell : DataGridViewElement, ICloneable
 
     private protected static readonly int s_propCellValue = PropertyStore.CreateKey();
     private static readonly int s_propCellContextMenuStrip = PropertyStore.CreateKey();
+    private WeakEventHandler<DataGridViewCell>? _contextMenuStripDisposedSubscription;
     private static readonly int s_propCellErrorText = PropertyStore.CreateKey();
     private static readonly int s_propCellStyle = PropertyStore.CreateKey();
     private static readonly int s_propCellValueType = PropertyStore.CreateKey();
@@ -119,8 +120,15 @@ public abstract partial class DataGridViewCell : DataGridViewElement, ICloneable
             ContextMenuStrip? oldValue = Properties.AddOrRemoveValue(s_propCellContextMenuStrip, value);
             if (oldValue != value)
             {
-                oldValue?.Disposed -= DetachContextMenuStrip;
-                value?.Disposed += DetachContextMenuStrip;
+                _contextMenuStripDisposedSubscription?.Unsubscribe();
+                _contextMenuStripDisposedSubscription = null;
+
+                if (value is not null)
+                {
+                    _contextMenuStripDisposedSubscription = new WeakEventHandler<DataGridViewCell>(this, static cell => cell.DetachContextMenuStrip());
+                    _contextMenuStripDisposedSubscription.Subscribe(value);
+                }
+
                 DataGridView?.OnCellContextMenuStripChanged(this);
             }
         }
@@ -1032,7 +1040,7 @@ public abstract partial class DataGridViewCell : DataGridViewElement, ICloneable
 
     protected virtual AccessibleObject CreateAccessibilityInstance() => new DataGridViewCellAccessibleObject(this);
 
-    private void DetachContextMenuStrip(object? sender, EventArgs e) => ContextMenuStripInternal = null;
+    private void DetachContextMenuStrip() => ContextMenuStripInternal = null;
 
     [EditorBrowsable(EditorBrowsableState.Advanced)]
     public virtual void DetachEditingControl()
@@ -1126,8 +1134,8 @@ public abstract partial class DataGridViewCell : DataGridViewElement, ICloneable
     {
         if (disposing)
         {
-            ContextMenuStrip? contextMenuStrip = ContextMenuStripInternal;
-            contextMenuStrip?.Disposed -= DetachContextMenuStrip;
+            _contextMenuStripDisposedSubscription?.Unsubscribe();
+            _contextMenuStripDisposedSubscription = null;
         }
 
         // If you are adding releasing unmanaged resources code here (disposing == false), you need to remove this

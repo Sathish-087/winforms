@@ -1,4 +1,4 @@
-﻿// Licensed to the .NET Foundation under one or more agreements.
+// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
 #nullable disable
@@ -3583,6 +3583,29 @@ public partial class ControlTests
 
         menu.Dispose();
         Assert.Null(control.ContextMenuStrip);
+    }
+
+    [WinFormsFact]
+    public void Control_ContextMenuStrip_Dispose_PreservesSubscriptionOrder()
+    {
+        using ContextMenuStrip menu = new();
+        using Control first = new()
+        {
+            ContextMenuStrip = menu
+        };
+        using Control second = new()
+        {
+            ContextMenuStrip = menu
+        };
+
+        int callCount = 0;
+        menu.Disposed += (sender, e) => callCount++;
+
+        menu.Dispose();
+
+        Assert.Equal(1, callCount);
+        Assert.Null(first.ContextMenuStrip);
+        Assert.Null(second.ContextMenuStrip);
     }
 
     [WinFormsFact]
