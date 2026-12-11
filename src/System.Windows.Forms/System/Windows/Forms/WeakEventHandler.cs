@@ -88,7 +88,7 @@ internal sealed class WeakEventHandler<TTarget> where TTarget : class
     private sealed class SubscriptionRegistry<T> where T : class
     {
         private readonly List<WeakEventHandler<T>> _subscriptions = [];
-        private readonly System.Threading.Lock _lock = new();
+        private readonly Lock _lock = new();
         private int _pruneIndex;
 
         internal void Subscribe(WeakEventHandler<T> subscription)
