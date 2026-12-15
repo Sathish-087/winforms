@@ -1134,7 +1134,7 @@ public class ContainerControl : ScrollableControl, IContainerControl
                 // Top-level window may be already scaled by WM_DPICHANGE message. So, we skip it in such case.
                 if (!_isScaledByDpiChangedEvent)
                 {
-                    ScaleControl(includedFactor, ourExternalContainerFactor);
+                    ScaleControl(includedFactor, ourExternalContainerFactor, _dpiScaledSize);
                 }
 
                 if (!_doNotScaleChildren)

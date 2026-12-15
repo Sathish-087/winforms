@@ -278,6 +278,7 @@ public unsafe partial class Control :
     private string? _text;
     // bits 0-4: BoundsSpecified stored in RequiredScaling property. Bit 5: RequiredScalingEnabled property.
     private byte _requiredScaling;
+    private protected BoundsSpecified _dpiScaledSize;
     private TRACKMOUSEEVENT _trackMouseEvent;
     private LayoutEventArgs? _cachedLayoutEventArgs;
     private Queue<ThreadMethodEntry>? _threadCallbackList;
@@ -10455,7 +10456,7 @@ public unsafe partial class Control :
         // positions of all controls. Therefore, we should resume(false).
         using (new LayoutTransaction(this, this, PropertyNames.Bounds, false))
         {
-            ScaleControl(includedFactor, excludedFactor);
+            ScaleControl(includedFactor, excludedFactor, _dpiScaledSize);
 
             // Certain controls like 'PropertyGrid' does special scaling. Differing scaling to their own methods.
             if (!_doNotScaleChildren)
@@ -10541,6 +10542,9 @@ public unsafe partial class Control :
     ///  the scaling function.
     /// </summary>
     internal void ScaleControl(SizeF includedFactor, SizeF excludedFactor)
+        => ScaleControl(includedFactor, excludedFactor, BoundsSpecified.None);
+
+    internal void ScaleControl(SizeF includedFactor, SizeF excludedFactor, BoundsSpecified dpiScaledSize)
     {
         try
         {
@@ -10558,6 +10562,9 @@ public unsafe partial class Control :
             {
                 excludedSpecified |= (~RequiredScaling & BoundsSpecified.All);
             }
+
+            includedSpecified &= ~dpiScaledSize;
+            excludedSpecified &= ~dpiScaledSize;
 
             if (includedSpecified != BoundsSpecified.None)
             {
@@ -12364,6 +12371,8 @@ public unsafe partial class Control :
     {
         DefWndProc(ref m);
 
+        _dpiScaledSize = BoundsSpecified.None;
+
         // Cache the current DPI before updating DeviceDpiInternal.
         OriginalDeviceDpiInternal = DeviceDpiInternal;
         int oldDeviceDpi = DeviceDpiInternal;
@@ -12406,6 +12415,8 @@ public unsafe partial class Control :
         {
             if (isLocalFontSet)
             {
+                Size oldSize = AutoSize ? Size : Size.Empty;
+
                 // Container controls with the font set explicitly have their fonts scaled according to the current dpi (i.e. set to ScaledFont).
                 // For container control with  AutoscaleMode=Inherit we'd like to avoid raising OnFontChanged event that would trigger
                 // PerformAutoscale with the parent's AutoscaleFactor. This is because the parent control is yet to receive DpiChanged event
@@ -12413,6 +12424,20 @@ public unsafe partial class Control :
                 // Mark the containers as required scaling, so they are scaled when their parents update AutoscaleFactor value and ready to scale.
                 bool raiseOnFontChangedEvent = container is null || container.AutoScaleMode != AutoScaleMode.Inherit;
                 SetScaledFont(ScaledControlFont, raiseOnFontChangedEvent);
+
+                if (AutoSize && GetAutoSizeMode() == AutoSizeMode.GrowOnly)
+                {
+                    Size fontLayoutSize = Size;
+                    if (oldSize.Width != fontLayoutSize.Width)
+                    {
+                        _dpiScaledSize |= BoundsSpecified.Width;
+                    }
+
+                    if (oldSize.Height != fontLayoutSize.Height)
+                    {
+                        _dpiScaledSize |= BoundsSpecified.Height;
+                    }
+                }
             }
 
             // Mark the container as needing to rescale when its parent is scaled.
@@ -12432,6 +12457,7 @@ public unsafe partial class Control :
     {
         DefWndProc(ref m);
 
+        _dpiScaledSize = BoundsSpecified.None;
         OnDpiChangedAfterParent(EventArgs.Empty);
     }
 

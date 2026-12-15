@@ -170,6 +170,75 @@ public partial class FormTests
         handle.ExitCode.Should().Be(RemoteExecutor.SuccessExitCode);
     }
 
+    [WinFormsTheory]
+    [InlineData(AutoSizeMode.GrowOnly)]
+    [InlineData(AutoSizeMode.GrowAndShrink)]
+    public unsafe void Form_WmDpiChanged_ExplicitFontAutoSizeScalesOnlyOnce(AutoSizeMode autoSizeMode)
+    {
+        using RemoteInvokeHandle handle = RemoteExecutor.Invoke((mode) =>
+        {
+            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2).Should().BeTrue();
+
+            using Font font = new("Segoe UI Symbol", 9F, FontStyle.Regular, GraphicsUnit.Point);
+            using DpiTestForm form = new() { AutoScaleMode = AutoScaleMode.Font };
+            using DpiTestButton button = new()
+            {
+                AutoSize = true,
+                AutoSizeMode = Enum.Parse<AutoSizeMode>(mode),
+                Font = font,
+                Text = "Explicit Segoe UI Symbol",
+                Location = new Point(20, 30)
+            };
+            form.Controls.Add(button);
+            _ = form.Handle;
+            _ = button.Handle;
+
+            form.PerformAutoScale();
+            int originalDpi = form.DeviceDpi;
+            int higherDpi = originalDpi * 2;
+            Size originalSize = button.Size;
+            Rectangle originalBounds = form.Bounds;
+
+            nint dpiParam = (nint)PARAM.FromLowHigh(higherDpi, higherDpi);
+            Message beforeButton = Message.Create(button.Handle, (int)PInvokeCore.WM_DPICHANGED_BEFOREPARENT, dpiParam, 0);
+            button.WndProc(ref beforeButton);
+            Size sizeAfterFontDpiChange = button.Size;
+
+            RECT* rect = (RECT*)NativeMemory.Alloc((nuint)sizeof(RECT));
+            try
+            {
+                Rectangle suggested = new(originalBounds.Location, new Size(originalBounds.Width * 2, originalBounds.Height * 2));
+                *rect = suggested;
+                Message dpiChanged = Message.Create(form.Handle, (int)PInvokeCore.WM_DPICHANGED, dpiParam, (nint)rect);
+                form.WndProc(ref dpiChanged);
+            }
+            finally
+            {
+                NativeMemory.Free(rect);
+            }
+
+            Message afterButton = Message.Create(button.Handle, (int)PInvokeCore.WM_DPICHANGED_AFTERPARENT, dpiParam, 0);
+            button.WndProc(ref afterButton);
+
+            button.Size.Should().Be(sizeAfterFontDpiChange);
+            SendDpiChange(
+                form,
+                panel: null,
+                button,
+                originalDpi,
+                originalBounds);
+
+            if (Enum.Parse<AutoSizeMode>(mode) == AutoSizeMode.GrowAndShrink)
+            {
+                button.Size.Should().Be(originalSize);
+            }
+
+            button.Font.Size.Should().Be(font.Size);
+        }, autoSizeMode.ToString());
+
+        handle.ExitCode.Should().Be(RemoteExecutor.SuccessExitCode);
+    }
+
     [WinFormsFact]
     public void Form_WmDpiChanged_CancelledByHandler_DoesNotApplySuggestedRectangle()
     {
