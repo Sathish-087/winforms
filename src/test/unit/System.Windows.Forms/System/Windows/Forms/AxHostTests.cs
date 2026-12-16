@@ -7,6 +7,7 @@ using System.ComponentModel;
 using System.ComponentModel.Design;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows.Forms.TestUtilities;
 using Moq;
@@ -3383,6 +3384,178 @@ public class AxHostTests
         Assert.Equal(0, createdCallCount);
     }
 
+    [WinFormsTheory]
+    [InlineData(PInvokeCore.WM_DESTROY)]
+    [InlineData(PInvokeCore.WM_NCDESTROY)]
+    public void AxHost_DetachAndForward_DestroyMessage_ForwardsToNativeWindow(int message)
+    {
+        HWND hwnd = CreateMessageOnlyStaticWindow();
+        DestroyTrackingNativeWindow nativeWindow = new();
+        nativeWindow.AssignHandle(hwnd);
+
+        using SubAxHost control = new(EmptyClsidString);
+        try
+        {
+            control.WindowAssignHandle(hwnd);
+            Assert.True(control.IsHandleCreated);
+
+            Message nativeMessage = Message.Create(hwnd, message, IntPtr.Zero, IntPtr.Zero);
+            object[] parameters = [nativeMessage];
+            typeof(AxHost)
+                .GetMethod("DetachAndForward", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(control, parameters);
+
+            Assert.False(control.IsHandleCreated);
+            Assert.Equal(1, nativeWindow.DestroyMessageCount);
+            Assert.True(PInvoke.IsWindow(hwnd));
+        }
+        finally
+        {
+            nativeWindow.ReleaseHandle();
+            PInvoke.DestroyWindow(hwnd);
+        }
+    }
+
+    [WinFormsTheory]
+    [InlineData(PInvokeCore.WM_DESTROY)]
+    [InlineData(PInvokeCore.WM_NCDESTROY)]
+    public void AxHost_DetachAndForward_DestroyMessageWithoutHandle_DoesNotForward(int message)
+    {
+        HWND hwnd = CreateMessageOnlyStaticWindow();
+        DestroyTrackingNativeWindow nativeWindow = new();
+        nativeWindow.AssignHandle(hwnd);
+
+        using SubAxHost control = new(EmptyClsidString);
+        try
+        {
+            Assert.False(control.IsHandleCreated);
+
+            Message nativeMessage = Message.Create(hwnd, message, IntPtr.Zero, IntPtr.Zero);
+            object[] parameters = [nativeMessage];
+            typeof(AxHost)
+                .GetMethod("DetachAndForward", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(control, parameters);
+
+            Assert.False(control.IsHandleCreated);
+            Assert.Equal(0, nativeWindow.DestroyMessageCount);
+            Assert.True(PInvoke.IsWindow(hwnd));
+        }
+        finally
+        {
+            nativeWindow.ReleaseHandle();
+            PInvoke.DestroyWindow(hwnd);
+        }
+    }
+
+    [WinFormsTheory]
+    [InlineData(PInvokeCore.WM_DESTROY)]
+    [InlineData(PInvokeCore.WM_NCDESTROY)]
+    public void AxHost_DetachAndForward_DestroyMessageRepeated_IsIdempotent(int message)
+    {
+        HWND hwnd = CreateMessageOnlyStaticWindow();
+        DestroyTrackingNativeWindow nativeWindow = new();
+        nativeWindow.AssignHandle(hwnd);
+
+        using SubAxHost control = new(EmptyClsidString);
+        try
+        {
+            control.WindowAssignHandle(hwnd);
+
+            Message nativeMessage = Message.Create(hwnd, message, IntPtr.Zero, IntPtr.Zero);
+            object[] parameters = [nativeMessage];
+            MethodInfo detachAndForward = typeof(AxHost).GetMethod(
+                "DetachAndForward",
+                BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+            detachAndForward.Invoke(control, parameters);
+            detachAndForward.Invoke(control, parameters);
+
+            Assert.False(control.IsHandleCreated);
+            Assert.Equal(1, nativeWindow.DestroyMessageCount);
+            Assert.True(PInvoke.IsWindow(hwnd));
+        }
+        finally
+        {
+            nativeWindow.ReleaseHandle();
+            PInvoke.DestroyWindow(hwnd);
+        }
+    }
+
+    [WinFormsTheory]
+    [BoolData]
+    public void AxHost_WndProc_WmDestroy_PreservesVisibleState(bool visible)
+    {
+        HWND hwnd = CreateMessageOnlyStaticWindow();
+        DestroyTrackingNativeWindow nativeWindow = new();
+        nativeWindow.AssignHandle(hwnd);
+
+        using SubAxHost control = new(EmptyClsidString);
+        try
+        {
+            control.WindowAssignHandle(hwnd);
+            control.Visible = visible;
+
+            Message destroyMessage = Message.Create(hwnd, PInvokeCore.WM_DESTROY, default, default);
+            control.CallWndProc(ref destroyMessage);
+
+            Assert.False(control.IsHandleCreated);
+            Assert.Equal(visible, control.Visible);
+            Assert.Equal(1, nativeWindow.DestroyMessageCount);
+            Assert.True(PInvoke.IsWindow(hwnd));
+        }
+        finally
+        {
+            nativeWindow.ReleaseHandle();
+            PInvoke.DestroyWindow(hwnd);
+        }
+    }
+
+    [WinFormsFact]
+    public void AxHost_WndProc_DestroyMessageWithoutHandle_DoesNotForward()
+    {
+        HWND hwnd = CreateMessageOnlyStaticWindow();
+        DestroyTrackingNativeWindow nativeWindow = new();
+        nativeWindow.AssignHandle(hwnd);
+
+        using SubAxHost control = new(EmptyClsidString);
+        try
+        {
+            Assert.False(control.IsHandleCreated);
+
+            Message destroyMessage = Message.Create(hwnd, PInvokeCore.WM_DESTROY, default, default);
+            control.CallWndProc(ref destroyMessage);
+
+            Assert.False(control.IsHandleCreated);
+            Assert.Equal(0, nativeWindow.DestroyMessageCount);
+            Assert.True(PInvoke.IsWindow(hwnd));
+        }
+        finally
+        {
+            nativeWindow.ReleaseHandle();
+            PInvoke.DestroyWindow(hwnd);
+        }
+    }
+
+    private static unsafe HWND CreateMessageOnlyStaticWindow()
+    {
+        HWND hwnd = PInvoke.CreateWindowEx(
+            dwExStyle: default,
+            lpClassName: "Static",
+            lpWindowName: null,
+            dwStyle: default,
+            X: 0,
+            Y: 0,
+            nWidth: 0,
+            nHeight: 0,
+            hWndParent: HWND.HWND_MESSAGE,
+            hMenu: HMENU.Null,
+            hInstance: HINSTANCE.Null,
+            lpParam: null);
+
+        Assert.False(hwnd.IsNull);
+        return hwnd;
+    }
+
     [WinFormsFact]
     public unsafe void AxHost_Ocx_Dispose_Success()
     {
@@ -3500,6 +3673,24 @@ public class AxHostTests
             DisposeHelper.NullAndRelease(ref _font);
             DisposeHelper.NullAndRelease(ref _clientSite);
             DisposeHelper.NullAndRelease(ref _propertyNotifySink);
+        }
+    }
+
+    /// <summary>
+    ///  Tracks destroy messages received through a native-window subclass chain.
+    /// </summary>
+    private sealed class DestroyTrackingNativeWindow : NativeWindow
+    {
+        public int DestroyMessageCount { get; private set; }
+
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+
+            if (m.MsgInternal == PInvokeCore.WM_DESTROY || m.MsgInternal == PInvokeCore.WM_NCDESTROY)
+            {
+                DestroyMessageCount++;
+            }
         }
     }
 
@@ -3629,6 +3820,10 @@ public class AxHostTests
 
         public new void DetachSink() => base.DetachSink();
 
+        public void CallWndProc(ref Message message) => base.WndProc(ref message);
+
+        public void WindowAssignHandle(HWND hwnd) => WindowAssignHandle(hwnd, true);
+
         public static new Font GetFontFromIFont(object font) => AxHost.GetFontFromIFont(font);
 
         public static new object GetIFontDispFromFont(Font font) => AxHost.GetIFontDispFromFont(font);
@@ -3636,7 +3831,7 @@ public class AxHostTests
         public static new object GetIFontFromFont(Font font) => AxHost.GetIFontFromFont(font);
 
         public static unsafe IFont* Ownership_AmbientFont_GetIFontPointerFromFont(Font font)
-            => AxHost.GetIFontPointerFromFont(font);
+            => GetIFontPointerFromFont(font);
 
         public static new object GetIPictureFromCursor(Cursor cursor) => AxHost.GetIPictureFromCursor(cursor);
 

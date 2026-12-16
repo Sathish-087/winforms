@@ -131,6 +131,30 @@ public unsafe partial class AxHostStateTests
         Assert.Equal(PersistedValue, nativeControl.PersistedValue);
     }
 
+    // Scenario: disposing a form container destroys a hosted Media Player window and prevents handle reuse.
+    [WinFormsFact]
+    public void AxHost_MediaPlayer_FormDispose_DestroysHostedWindow()
+    {
+        using Form form = new();
+        using AxWindowsMediaPlayer control = new();
+
+        ((ISupportInitialize)control).BeginInit();
+        form.Controls.Add(control);
+        ((ISupportInitialize)control).EndInit();
+
+        HWND hwnd = (HWND)control.Handle;
+        Assert.True(PInvoke.IsWindow(hwnd));
+
+        using (NoAssertContext context = new())
+        {
+            form.Dispose();
+        }
+
+        Assert.True(control.IsDisposed);
+        Assert.False(control.IsHandleCreated);
+        Assert.False(PInvoke.IsWindow(hwnd));
+    }
+
     // Scenario: a fresh generated host reads a saved native property during initialization.
     [WinFormsFact]
     public void AxHost_OcxState_AssignedBeforeEndInit_RestoresNativeProperty()

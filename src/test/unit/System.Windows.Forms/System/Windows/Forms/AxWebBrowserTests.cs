@@ -137,9 +137,30 @@ public class AxWebBrowserTests : IDisposable
         _control.Invoking(c => c.ExecWB(cmdId, cmdExecOpt)).Should().NotThrow();
     }
 
+    [WinFormsFact]
+    public void AxWebBrowser_FormDispose_DestroysHostedWindow()
+    {
+        _control.CreateControl();
+        HWND hwnd = (HWND)_control.Handle;
+
+        Assert.True(PInvoke.IsWindow(hwnd));
+
+        using (NoAssertContext context = new())
+        {
+            _form.Dispose();
+        }
+
+        Assert.True(_control.IsDisposed);
+        Assert.False(_control.IsHandleCreated);
+        Assert.False(PInvoke.IsWindow(hwnd));
+    }
+
     public void Dispose()
     {
         _control.Dispose();
-        _form.Dispose();
+        using (NoAssertContext context = new())
+        {
+            _form.Dispose();
+        }
     }
 }

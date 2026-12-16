@@ -1,4 +1,4 @@
-// Licensed to the .NET Foundation under one or more agreements.
+﻿// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.ComponentModel;
@@ -92,6 +92,103 @@ public class AxHostActivationTests
         Assert.Null(control.GetOcx());
         Assert.False(control.IsHandleCreated);
         Assert.False(PInvoke.IsWindow(hwnd));
+    }
+
+    // Scenario: disposing a form container disposes a hosted AxHost, releases the OCX, and destroys the native window.
+    [WinFormsFact]
+    public void AxHost_Dispose_FromFormContainer_ReleasesOcxAndDestroysWindow()
+    {
+        using Form form = new();
+        ActivationAxHost control = new(WebBrowserClsidString);
+        form.Controls.Add(control);
+        control.CreateControl();
+
+        HWND hwnd = (HWND)control.Handle;
+        Assert.NotNull(control.GetOcx());
+        Assert.True(PInvoke.IsWindow(hwnd));
+
+        using (NoAssertContext context = new())
+        {
+            form.Dispose();
+        }
+
+        Assert.True(control.IsDisposed);
+        Assert.Null(control.GetOcx());
+        Assert.False(control.IsHandleCreated);
+        Assert.False(PInvoke.IsWindow(hwnd));
+    }
+
+    // Scenario: disposing an AxHost twice and disposing it through a container after a direct dispose is safe.
+    [WinFormsFact]
+    public void AxHost_Dispose_RepeatedAndThroughContainer_IsIdempotent()
+    {
+        using Form form = new();
+        ActivationAxHost control = new(WebBrowserClsidString);
+        form.Controls.Add(control);
+        control.CreateControl();
+
+        HWND hwnd = (HWND)control.Handle;
+        Assert.True(PInvoke.IsWindow(hwnd));
+
+        control.Dispose();
+        control.Dispose();
+        using (NoAssertContext context = new())
+        {
+            form.Dispose();
+        }
+
+        Assert.True(control.IsDisposed);
+        Assert.False(control.IsHandleCreated);
+        Assert.False(PInvoke.IsWindow(hwnd));
+    }
+
+    // Scenario: removing an activated AxHost from a form container parks the hosted window and retains the OCX.
+    [WinFormsFact]
+    public void AxHost_ContainerRemoveActivatedControl_ParksHandleAndRetainsOcx()
+    {
+        using Form form = new();
+        using ActivationAxHost control = new(WebBrowserClsidString);
+        form.Controls.Add(control);
+        control.CreateControl();
+
+        HWND hwnd = (HWND)control.Handle;
+        Assert.True(PInvoke.IsWindow(hwnd));
+
+        form.Controls.Remove(control);
+
+        Assert.Null(control.Parent);
+        Assert.False(control.IsDisposed);
+        Assert.True(control.IsHandleCreated);
+        Assert.True(PInvoke.IsWindow(hwnd));
+        Assert.NotNull(control.GetOcx());
+    }
+
+    // Scenario: a real in-place transition can be deactivated and restored without creating a second native activation.
+    [WinFormsFact]
+    public void AxHost_InPlaceTransition_DownAndUp_ReusesSameActivation()
+    {
+        using ActivationAxHost control = new(WebBrowserClsidString);
+        control.CreateControl();
+
+        object? ocx = control.GetOcx();
+        Assert.NotNull(ocx);
+        Assert.Equal(1, control.CreateInstanceCoreCallCount);
+        int initialOcState = (int)control.TestAccessor.Dynamic.GetOcState();
+        Assert.True(initialOcState >= 4);
+
+        control.TestAccessor.Dynamic.TransitionDownTo(2);
+
+        Assert.Equal(2, (int)control.TestAccessor.Dynamic.GetOcState());
+        Assert.Same(ocx, control.GetOcx());
+        Assert.Equal(1, control.CreateInstanceCoreCallCount);
+
+        control.TestAccessor.Dynamic.TransitionUpTo(4);
+
+        Assert.Equal(4, (int)control.TestAccessor.Dynamic.GetOcState());
+        Assert.Same(ocx, control.GetOcx());
+        Assert.True(control.IsHandleCreated);
+        Assert.True(PInvoke.IsWindow((HWND)control.Handle));
+        Assert.Equal(1, control.CreateInstanceCoreCallCount);
     }
 
     // Scenario: a CLSID with no registered COM server fails explicitly with REGDB_E_CLASSNOTREG

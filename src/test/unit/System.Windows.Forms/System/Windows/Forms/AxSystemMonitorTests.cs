@@ -66,6 +66,24 @@ public class AxSystemMonitorTests : IDisposable
         Assert.True(testingControlEvents.All(e => assemblyTypeInfo.DeclaredEvents.Any(ae => ae.Name == e)));
     }
 
+    [WinFormsFact]
+    public void AxSystemMonitor_FormDispose_DestroysHostedWindow()
+    {
+        _control.CreateControl();
+        HWND hwnd = (HWND)_control.Handle;
+
+        Assert.True(PInvoke.IsWindow(hwnd));
+
+        using (NoAssertContext context = new())
+        {
+            _form.Dispose();
+        }
+
+        Assert.True(_control.IsDisposed);
+        Assert.False(_control.IsHandleCreated);
+        Assert.False(PInvoke.IsWindow(hwnd));
+    }
+
     public void Dispose()
     {
         // This line was added due to https://github.com/dotnet/winforms/issues/10692
