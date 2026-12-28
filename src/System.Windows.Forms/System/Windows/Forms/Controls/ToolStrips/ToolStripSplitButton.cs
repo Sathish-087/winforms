@@ -17,6 +17,7 @@ public partial class ToolStripSplitButton : ToolStripDropDownItem
     private Rectangle _dropDownButtonBounds = Rectangle.Empty;
     private ToolStripSplitButtonButtonLayout? _splitButtonButtonLayout;
     private int _dropDownButtonWidth;
+    private bool _dropDownButtonWidthIsExplicit;
     private int _splitterWidth = 1;
     private Rectangle _splitterBounds = Rectangle.Empty;
     private byte _openMouseId;
@@ -27,9 +28,6 @@ public partial class ToolStripSplitButton : ToolStripDropDownItem
     private static readonly object s_eventDefaultItemChanged = new();
     private static readonly object s_eventButtonClick = new();
     private static readonly object s_eventButtonDoubleClick = new();
-
-    private static bool s_isScalingInitialized;
-    private static int s_scaledDropDownButtonWidth = DefaultDropDownWidth;
 
     public ToolStripSplitButton()
     {
@@ -195,26 +193,15 @@ public partial class ToolStripSplitButton : ToolStripDropDownItem
             if (_dropDownButtonWidth != value)
             {
                 _dropDownButtonWidth = value;
+                _dropDownButtonWidthIsExplicit = true;
                 InvalidateSplitButtonLayout();
                 InvalidateItemLayout(PropertyNames.DropDownButtonWidth);
             }
         }
     }
 
-    private static int DefaultDropDownButtonWidth
-    {
-        get
-        {
-            // Start off with a size roughly equivalent to a ComboBox dropdown.
-            if (!s_isScalingInitialized)
-            {
-                s_scaledDropDownButtonWidth = ScaleHelper.ScaleToInitialSystemDpi(DefaultDropDownWidth);
-                s_isScalingInitialized = true;
-            }
-
-            return s_scaledDropDownButtonWidth;
-        }
-    }
+    private int DefaultDropDownButtonWidth
+        => ScaleHelper.ScaleToDpi(DefaultDropDownWidth, DeviceDpi);
 
     /// <summary>
     ///  Just used as a convenience to help manage layout
@@ -540,13 +527,28 @@ public partial class ToolStripSplitButton : ToolStripDropDownItem
     }
 
     [EditorBrowsable(EditorBrowsableState.Never)]
-    public virtual void ResetDropDownButtonWidth() => DropDownButtonWidth = DefaultDropDownButtonWidth;
+    public virtual void ResetDropDownButtonWidth()
+    {
+        DropDownButtonWidth = DefaultDropDownButtonWidth;
+        _dropDownButtonWidthIsExplicit = false;
+    }
 
     private void SetDropDownButtonBounds(Rectangle rect) => _dropDownButtonBounds = rect;
 
     /// <summary>
     ///  Determines if the <see cref="ToolStripItem.Size"/> property needs to be persisted.
     /// </summary>
+    internal override void ToolStrip_RescaleConstants(int oldDpi, int newDpi)
+    {
+        base.ToolStrip_RescaleConstants(oldDpi, newDpi);
+        if (!_dropDownButtonWidthIsExplicit)
+        {
+            _dropDownButtonWidth = ScaleHelper.ScaleToDpi(DefaultDropDownWidth, newDpi);
+            InvalidateSplitButtonLayout();
+            InvalidateItemLayout(PropertyNames.DropDownButtonWidth);
+        }
+    }
+
     [EditorBrowsable(EditorBrowsableState.Never)]
     internal virtual bool ShouldSerializeDropDownButtonWidth() => DropDownButtonWidth != DefaultDropDownButtonWidth;
 }

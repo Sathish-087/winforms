@@ -142,6 +142,9 @@ public abstract partial class ToolStripItem :
 
     private long _lastClickTime;
     private int _deviceDpi = ScaleHelper.InitialSystemDpi;
+    private Size _dpiLogicalSize = Size.Empty;
+    private int _dpiLogicalSizeDpi;
+    internal bool SuppressLogicalSizeUpdate { get; set; }
     internal Font _defaultFont = ToolStripManager.DefaultFont;
 
     protected ToolStripItem()
@@ -1812,6 +1815,15 @@ public abstract partial class ToolStripItem :
             Rectangle currentBounds = Bounds;
             currentBounds.Size = value;
             SetBounds(currentBounds);
+
+            if (!SuppressLogicalSizeUpdate)
+            {
+                if (_dpiLogicalSize.IsEmpty || _dpiLogicalSizeDpi == DeviceDpi)
+                {
+                    _dpiLogicalSize = value;
+                    _dpiLogicalSizeDpi = DeviceDpi;
+                }
+            }
         }
     }
 
@@ -3100,6 +3112,19 @@ public abstract partial class ToolStripItem :
     }
 
     private void ResetToolTipText() => _toolTipText = null;
+
+    internal Size GetDpiScaledSize(int oldDpi, int newDpi)
+    {
+        if (_dpiLogicalSize.IsEmpty)
+        {
+            _dpiLogicalSize = Size;
+            _dpiLogicalSizeDpi = oldDpi;
+        }
+
+        return new Size(
+            Math.Max(1, (int)Math.Round(_dpiLogicalSize.Width * (double)newDpi / _dpiLogicalSizeDpi)),
+            Math.Max(1, (int)Math.Round(_dpiLogicalSize.Height * (double)newDpi / _dpiLogicalSizeDpi)));
+    }
 
     // This will only be called in PerMonitorV2 scenarios.
     internal virtual void ToolStrip_RescaleConstants(int oldDpi, int newDpi)

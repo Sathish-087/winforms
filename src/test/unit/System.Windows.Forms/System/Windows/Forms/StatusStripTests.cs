@@ -5,6 +5,7 @@
 
 using System.ComponentModel;
 using System.Drawing;
+using System.Runtime.InteropServices;
 using Point = System.Drawing.Point;
 using Size = System.Drawing.Size;
 
@@ -1240,6 +1241,65 @@ public partial class StatusStripTests
     }
 
     [WinFormsFact]
+    public unsafe void StatusStrip_FullDpiChange_RoundTripRestoresStatusStripItemSizes()
+    {
+        using IDisposable dpiScope = ScaleHelper.EnterDpiAwarenessScope(DPI_AWARENESS_CONTEXT.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        if (!ScaleHelper.IsThreadPerMonitorV2Aware)
+        {
+            return;
+        }
+
+        using SubStatusStrip statusStrip = new();
+        using ToolStripProgressBar progressBar = new() { Size = new Size(100, 16) };
+        using ToolStripStatusLabel statusLabel = new() { Size = new Size(118, 15) };
+        using ToolStripSplitButton splitButton = new() { Size = new Size(32, 20) };
+        using SubDpiForm form = new();
+        statusStrip.Items.Add(progressBar);
+        statusStrip.Items.Add(statusLabel);
+        statusStrip.Items.Add(splitButton);
+        form.Controls.Add(statusStrip);
+        form.Show();
+
+        Assert.Equal(96, form.DeviceDpi);
+        Assert.Equal(new Size(100, 16), progressBar.ProgressBar.Size);
+
+        SendFullDpiChange(statusStrip, form, 168);
+        Assert.Equal(new Size(175, 28), progressBar.ProgressBar.Size);
+        Assert.Equal(new Size(175, 28), progressBar.Size);
+        Assert.Equal(new Size(206, 30), statusLabel.Size);
+        Assert.Equal(new Size(52, 32), splitButton.Size);
+
+        SendFullDpiChange(statusStrip, form, 96);
+        Assert.Equal(new Size(100, 16), progressBar.ProgressBar.Size);
+        Assert.Equal(new Size(100, 16), progressBar.Size);
+        Assert.Equal(new Size(118, 15), statusLabel.Size);
+        Assert.Equal(new Size(32, 20), splitButton.Size);
+    }
+
+    private static unsafe void SendFullDpiChange(SubStatusStrip statusStrip, SubDpiForm form, int newDpi)
+    {
+        nint dpiParam = (nint)PARAM.FromLowHigh(newDpi, newDpi);
+        Message before = Message.Create((HWND)statusStrip.Handle, PInvokeCore.WM_DPICHANGED_BEFOREPARENT, (WPARAM)newDpi, (LPARAM)0);
+        statusStrip.WndProc(ref before);
+
+        RECT* rect = (RECT*)NativeMemory.Alloc((nuint)sizeof(RECT));
+        try
+        {
+            *rect = new RECT { left = form.Bounds.Left, top = form.Bounds.Top, right = form.Bounds.Right, bottom = form.Bounds.Bottom };
+            Message changed = Message.Create((HWND)form.Handle, PInvokeCore.WM_DPICHANGED, (WPARAM)dpiParam, (nint)rect);
+            form.WndProc(ref changed);
+        }
+        finally
+        {
+            NativeMemory.Free(rect);
+        }
+
+        Message after = Message.Create((HWND)statusStrip.Handle, PInvokeCore.WM_DPICHANGED_AFTERPARENT, (WPARAM)newDpi, (LPARAM)0);
+        statusStrip.WndProc(ref after);
+        statusStrip.PerformLayout();
+    }
+
+    [WinFormsFact]
     public void StatusStrip_OnPaintBackground_NullE_ThrowsArgumentNullException()
     {
         using SubStatusStrip control = new();
@@ -1257,6 +1317,11 @@ public partial class StatusStripTests
     private class NonReadOnlyControlsStatusStrip : StatusStrip
     {
         protected override ControlCollection CreateControlsInstance() => new(this);
+    }
+
+    private class SubDpiForm : Form
+    {
+        public new void WndProc(ref Message m) => base.WndProc(ref m);
     }
 
     private class SubStatusStrip : StatusStrip

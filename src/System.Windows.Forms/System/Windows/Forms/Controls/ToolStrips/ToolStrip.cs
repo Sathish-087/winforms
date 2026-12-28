@@ -3753,11 +3753,36 @@ public partial class ToolStrip : ScrollableControl, IArrangedElement, ISupportTo
                     {
                         item.Font = local.WithSize(local.Size * factor);
                     }
+
+                    if (!(item is ToolStripControlHost))
+                    {
+                        item.SuppressLogicalSizeUpdate = true;
+                        try
+                        {
+                            item.Size = item.GetDpiScaledSize(deviceDpiOld, deviceDpiNew);
+                        }
+                        finally
+                        {
+                            item.SuppressLogicalSizeUpdate = false;
+                        }
+                    }
                 }
 
                 // We need to delegate this "event" to the Controls/Components, which are
                 // not directly affected by this, but need to consume.
                 _rescaleConstsCallbackDelegate?.Invoke(deviceDpiOld, deviceDpiNew);
+            }
+        }
+    }
+
+    protected override void OnDpiChangedAfterParent(EventArgs e)
+    {
+        base.OnDpiChangedAfterParent(e);
+        foreach (ToolStripItem item in Items)
+        {
+            if (item is ToolStripProgressBar progressBar)
+            {
+                progressBar.ClearDpiScaleHandled();
             }
         }
     }

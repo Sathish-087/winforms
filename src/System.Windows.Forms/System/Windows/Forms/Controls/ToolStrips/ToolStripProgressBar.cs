@@ -13,6 +13,12 @@ public partial class ToolStripProgressBar : ToolStripControlHost
 
     private Padding _defaultMargin;
     private Padding _defaultStatusStripMargin;
+    private Size _logicalSize = Size.Empty;
+    private int _logicalSizeDpi;
+    private bool _logicalSizeInitialized;
+    private bool _dpiScalingInProgress;
+    private bool _suppressLogicalSizeUpdate;
+    internal bool DpiScaleHandled { get; private set; }
 
     public ToolStripProgressBar()
         : base(CreateControlInstance())
@@ -93,6 +99,59 @@ public partial class ToolStripProgressBar : ToolStripControlHost
                 return _defaultMargin;
             }
         }
+    }
+
+    protected override void OnBoundsChanged()
+    {
+        base.OnBoundsChanged();
+
+        if (!_suppressLogicalSizeUpdate && !_dpiScalingInProgress && !_logicalSizeInitialized)
+        {
+            _logicalSize = Size;
+            _logicalSizeDpi = DeviceDpi;
+            _logicalSizeInitialized = true;
+        }
+    }
+
+    internal override void ToolStrip_RescaleConstants(int oldDpi, int newDpi)
+    {
+        _defaultMargin = ScaleHelper.ScaleToDpi(new Padding(1, 2, 1, 1), newDpi);
+        _defaultStatusStripMargin = ScaleHelper.ScaleToDpi(new Padding(1, 3, 1, 3), newDpi);
+
+        if (oldDpi != newDpi)
+        {
+            if (_logicalSize.IsEmpty)
+            {
+                _logicalSize = Size;
+                _logicalSizeDpi = oldDpi;
+            }
+
+            Size scaledSize = new(
+                Math.Max(1, (int)Math.Round(_logicalSize.Width * (double)newDpi / _logicalSizeDpi)),
+                Math.Max(1, (int)Math.Round(_logicalSize.Height * (double)newDpi / _logicalSizeDpi)));
+
+            _dpiScalingInProgress = true;
+
+            DpiScaleHandled = true;
+            _suppressLogicalSizeUpdate = true;
+            try
+            {
+                Size = scaledSize;
+                ProgressBar.Size = scaledSize;
+            }
+            finally
+            {
+                _suppressLogicalSizeUpdate = false;
+            }
+        }
+
+        base.ToolStrip_RescaleConstants(oldDpi, newDpi);
+    }
+
+    internal void ClearDpiScaleHandled()
+    {
+        DpiScaleHandled = false;
+        _dpiScalingInProgress = false;
     }
 
     [DefaultValue(100)]
