@@ -73,6 +73,7 @@ public partial class TreeView : Control
     private const int TREEVIEWSTATE_stopResizeWindowMsgs = 0x00008000;
     private const int TREEVIEWSTATE_ignoreSelects = 0x00010000;
     private const int TREEVIEWSTATE_doubleBufferedPropertySet = 0x00020000;
+    private const int TREEVIEWSTATE_checkBoxDoubleClick = 0x00040000;
 
     // PERF: take all the bools and put them into a state variable
     private Collections.Specialized.BitVector32 _treeViewState; // see TREEVIEWSTATE_ constants above
@@ -2688,7 +2689,7 @@ public partial class TreeView : Control
         }
     }
 
-    private void WmMouseDown(ref Message m, MouseButtons button, int clicks)
+    private void WmMouseDown(ref Message m, MouseButtons button, int clicks, bool checkBoxDoubleClick = false)
     {
         // Required to put the TreeView in sane-state for painting proper highlighting of selectedNodes.
         // If the user shows the ContextMenu bu overriding the WndProc( ), then the treeView
@@ -2704,7 +2705,17 @@ public partial class TreeView : Control
         // If Validation is cancelled don't fire any events through the Windows TreeView's message loop.
         if (!ValidationCancelled)
         {
-            DefWndProc(ref m);
+            bool previousCheckBoxDoubleClick = _treeViewState[TREEVIEWSTATE_checkBoxDoubleClick];
+            _treeViewState[TREEVIEWSTATE_checkBoxDoubleClick] = checkBoxDoubleClick;
+
+            try
+            {
+                DefWndProc(ref m);
+            }
+            finally
+            {
+                _treeViewState[TREEVIEWSTATE_checkBoxDoubleClick] = previousCheckBoxDoubleClick;
+            }
         }
     }
 
@@ -2734,6 +2745,30 @@ public partial class TreeView : Control
                     // been added to the handle table
                     m.ResultInternal = (LRESULT)(nint)(PInvoke.CDRF_SKIPDEFAULT);
                     return;
+                }
+
+                if (_drawMode == TreeViewDrawMode.Normal
+                    && Application.IsDarkModeEnabled
+                    && _treeViewState[TREEVIEWSTATE_checkBoxDoubleClick]
+                    && (nmtvcd->nmcd.uItemState & NMCUSTOMDRAW_DRAW_STATE_FLAGS.CDIS_SELECTED) != 0)
+                {
+                    IntPtr caretItem = PInvokeCore.SendMessage(
+                        this,
+                        PInvoke.TVM_GETNEXTITEM,
+                        (WPARAM)PInvoke.TVGN_CARET);
+                    if ((nint)nmtvcd->nmcd.dwItemSpec == caretItem)
+                    {
+                        IntPtr dropHighlightedItem = PInvokeCore.SendMessage(
+                            this,
+                            PInvoke.TVM_GETNEXTITEM,
+                            (WPARAM)PInvoke.TVGN_DROPHILITE);
+
+                        // A temporary drop highlight can overlap the selected caret in the dark theme.
+                        if (dropHighlightedItem != IntPtr.Zero && caretItem != dropHighlightedItem)
+                        {
+                            nmtvcd->nmcd.uItemState &= ~NMCUSTOMDRAW_DRAW_STATE_FLAGS.CDIS_SELECTED;
+                        }
+                    }
                 }
 
                 NMCUSTOMDRAW_DRAW_STATE_FLAGS state = nmtvcd->nmcd.uItemState;
@@ -3274,7 +3309,19 @@ public partial class TreeView : Control
                 WmNotify(ref m);
                 break;
             case PInvokeCore.WM_LBUTTONDBLCLK:
-                WmMouseDown(ref m, MouseButtons.Left, 2);
+                bool checkBoxDoubleClick = false;
+                if (CheckBoxes && Application.IsDarkModeEnabled)
+                {
+                    TVHITTESTINFO hitTestInfo = new()
+                    {
+                        pt = PARAM.ToPoint(m.LParamInternal)
+                    };
+
+                    PInvokeCore.SendMessage(this, PInvoke.TVM_HITTEST, 0, ref hitTestInfo);
+                    checkBoxDoubleClick = (hitTestInfo.flags & TVHITTESTINFO_FLAGS.TVHT_ONITEMSTATEICON) != 0;
+                }
+
+                WmMouseDown(ref m, MouseButtons.Left, 2, checkBoxDoubleClick);
 
                 // Just maintain state and fire double click in final mouseUp.
                 _treeViewState[TREEVIEWSTATE_doubleclickFired] = true;

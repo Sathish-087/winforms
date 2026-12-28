@@ -7,6 +7,7 @@ using System.Collections;
 using System.ComponentModel;
 using System.Drawing;
 using System.Windows.Forms.TestUtilities;
+using Microsoft.DotNet.RemoteExecutor;
 using Moq;
 
 namespace System.Windows.Forms.Tests;
@@ -6114,9 +6115,9 @@ public class TreeViewTests
     public static IEnumerable<TheoryDataRow<Image[], EventArgs, bool>> OnHandleCreated_WithHandleWithProperties_TestData()
     {
         yield return new(Array.Empty<Image>(), null, false);
-        yield return new(new Image[] { new Bitmap(10, 10) }, null, true);
+        yield return new([new Bitmap(10, 10)], null, true);
         yield return new(Array.Empty<Image>(), new EventArgs(), false);
-        yield return new(new Image[] { new Bitmap(10, 10) }, new EventArgs(), true);
+        yield return new([new Bitmap(10, 10)], new EventArgs(), true);
     }
 
     [WinFormsTheory]
@@ -8129,3 +8130,225 @@ public class TreeViewTests
         public new void WndProc(ref Message m) => base.WndProc(ref m);
     }
 }
+
+#pragma warning disable SYSLIB5002 // SystemColorMode is experimental.
+public class TreeViewDarkModeTests
+{
+    [Fact]
+    public void TreeView_CustomDraw_CheckBoxDoubleClick_DoesNotPaintCaretAndDropHighlightTogether()
+    {
+        using RemoteInvokeHandle handle = RemoteExecutor.Invoke(() =>
+        {
+            if (SystemInformation.HighContrast)
+            {
+                return;
+            }
+
+            Application.SetColorMode(SystemColorMode.Dark);
+
+            using Form form = new()
+            {
+                ShowInTaskbar = false,
+                StartPosition = FormStartPosition.Manual,
+                Location = Point.Empty,
+                Size = new Size(240, 180)
+            };
+            DropHighlightTreeView treeView = new()
+            {
+                CheckBoxes = true,
+                HideSelection = false,
+                Bounds = new Rectangle(0, 0, 220, 140)
+            };
+
+            form.Controls.Add(treeView);
+            TreeNode selectedNode = treeView.Nodes.Add("Selected");
+            TreeNode checkBoxNode = treeView.Nodes.Add("Checkbox target");
+            treeView.SelectedNode = selectedNode;
+            form.Show();
+            Application.DoEvents();
+
+            Assert.True(Application.IsDarkModeEnabled);
+            Assert.Same(selectedNode, treeView.SelectedNode);
+
+            int beforeCheckCount = 0;
+            int afterCheckCount = 0;
+            treeView.BeforeCheck += (_, e) =>
+            {
+                Assert.Same(checkBoxNode, e.Node);
+                Assert.Equal(TreeViewAction.ByMouse, e.Action);
+                beforeCheckCount++;
+            };
+            treeView.AfterCheck += (_, e) =>
+            {
+                Assert.Same(checkBoxNode, e.Node);
+                Assert.Equal(TreeViewAction.ByMouse, e.Action);
+                afterCheckCount++;
+            };
+
+            treeView.SendMouseMessage(PInvokeCore.WM_LBUTTONDOWN, checkBoxNode);
+            treeView.SendMouseMessage(PInvokeCore.WM_LBUTTONUP, checkBoxNode);
+
+            Assert.True(checkBoxNode.Checked);
+            Assert.Equal(1, beforeCheckCount);
+            Assert.Equal(1, afterCheckCount);
+            Assert.Same(selectedNode, treeView.SelectedNode);
+
+            treeView.SendMouseMessage(PInvokeCore.WM_LBUTTONDBLCLK, checkBoxNode);
+            treeView.SendMouseMessage(PInvokeCore.WM_LBUTTONUP, checkBoxNode);
+
+            Assert.True(treeView.CapturedSelectedNodeDraw);
+            Assert.True(treeView.DropHighlightWasActiveDuringPaint);
+            Assert.Equal(
+                NMCUSTOMDRAW_DRAW_STATE_FLAGS.CDIS_SELECTED,
+                treeView.SelectedNodeDrawStateBefore & NMCUSTOMDRAW_DRAW_STATE_FLAGS.CDIS_SELECTED);
+            Assert.Equal(
+                (NMCUSTOMDRAW_DRAW_STATE_FLAGS)0,
+                treeView.SelectedNodeDrawState & NMCUSTOMDRAW_DRAW_STATE_FLAGS.CDIS_SELECTED);
+            Assert.True(checkBoxNode.Checked);
+            Assert.Equal(1, beforeCheckCount);
+            Assert.Equal(1, afterCheckCount);
+            Assert.Same(selectedNode, treeView.SelectedNode);
+
+            treeView.ClearDropHighlight();
+            treeView.CaptureSelectedNodePaint();
+            Assert.Equal(
+                NMCUSTOMDRAW_DRAW_STATE_FLAGS.CDIS_SELECTED,
+                treeView.SelectedNodeDrawState & NMCUSTOMDRAW_DRAW_STATE_FLAGS.CDIS_SELECTED);
+        });
+
+        Assert.Equal(RemoteExecutor.SuccessExitCode, handle.ExitCode);
+    }
+
+    private class DropHighlightTreeView : TreeView
+    {
+        private TreeNode _selectedNodeToCapture;
+        private TreeNode _dropHighlightedNodeToCapture;
+        private bool _captureSelectedNodeDraw;
+
+        public NMCUSTOMDRAW_DRAW_STATE_FLAGS SelectedNodeDrawStateBefore { get; private set; }
+
+        public NMCUSTOMDRAW_DRAW_STATE_FLAGS SelectedNodeDrawState { get; private set; }
+
+        public bool CapturedSelectedNodeDraw { get; private set; }
+
+        public bool DropHighlightWasActiveDuringPaint { get; private set; }
+
+        public void SendMouseMessage(uint messageId, TreeNode node)
+        {
+            Rectangle bounds = node.Bounds;
+            int y = bounds.Top + bounds.Height / 2;
+            int x;
+            for (x = 0; x < bounds.Left; x++)
+            {
+                TreeViewHitTestInfo hitTest = HitTest(x, y);
+                if (hitTest.Node == node && (hitTest.Location & TreeViewHitTestLocations.StateImage) != 0)
+                {
+                    break;
+                }
+            }
+
+            if (x >= bounds.Left)
+            {
+                throw new InvalidOperationException("Unable to locate the node checkbox.");
+            }
+
+            Message message = Message.Create(
+                Handle,
+                (int)messageId,
+                messageId == PInvokeCore.WM_LBUTTONUP ? 0 : (nint)1,
+                PARAM.FromLowHigh(x, y));
+            WndProc(ref message);
+        }
+
+        public void ClearDropHighlight()
+        {
+            PInvokeCore.SendMessage(this, PInvoke.TVM_SELECTITEM, (WPARAM)PInvoke.TVGN_DROPHILITE);
+        }
+
+        public void CaptureSelectedNodePaint()
+        {
+            _selectedNodeToCapture = SelectedNode;
+            _dropHighlightedNodeToCapture = null;
+            CapturedSelectedNodeDraw = false;
+            _captureSelectedNodeDraw = true;
+            try
+            {
+                Invalidate();
+                Update();
+            }
+            finally
+            {
+                _captureSelectedNodeDraw = false;
+            }
+        }
+
+        protected override unsafe void WndProc(ref Message m)
+        {
+            if (_captureSelectedNodeDraw
+                && m.Msg == (int)MessageId.WM_REFLECT_NOTIFY
+                && m.LParam != IntPtr.Zero)
+            {
+                NMTVCUSTOMDRAW* customDraw = (NMTVCUSTOMDRAW*)(nint)m.LParam;
+                if (customDraw->nmcd.hdr.code == PInvoke.NM_CUSTOMDRAW
+                    && customDraw->nmcd.dwDrawStage == NMCUSTOMDRAW_DRAW_STAGE.CDDS_ITEMPREPAINT
+                    && _selectedNodeToCapture is { } selectedNode
+                    && (nint)customDraw->nmcd.dwItemSpec == selectedNode.Handle)
+                {
+                    SelectedNodeDrawStateBefore = customDraw->nmcd.uItemState;
+                    DropHighlightWasActiveDuringPaint = false;
+                    if (_dropHighlightedNodeToCapture is { } dropHighlightedNode)
+                    {
+                        IntPtr currentDropHighlightedItem = PInvokeCore.SendMessage(
+                            this,
+                            PInvoke.TVM_GETNEXTITEM,
+                            (WPARAM)PInvoke.TVGN_DROPHILITE);
+                        DropHighlightWasActiveDuringPaint = currentDropHighlightedItem == dropHighlightedNode.Handle;
+                    }
+
+                    base.WndProc(ref m);
+                    SelectedNodeDrawState = customDraw->nmcd.uItemState;
+                    CapturedSelectedNodeDraw = true;
+                    return;
+                }
+            }
+
+            base.WndProc(ref m);
+        }
+
+        protected override void DefWndProc(ref Message m)
+        {
+            if (m.Msg == (int)PInvokeCore.WM_LBUTTONDBLCLK)
+            {
+                TreeNode selectedNode = SelectedNode;
+                TreeNode dropHighlightedNode = Nodes[1];
+                if (selectedNode is not null && dropHighlightedNode is not null)
+                {
+                    PInvokeCore.SendMessage(
+                        this,
+                        PInvoke.TVM_SELECTITEM,
+                        (WPARAM)PInvoke.TVGN_DROPHILITE,
+                        (LPARAM)dropHighlightedNode.Handle);
+                    _selectedNodeToCapture = selectedNode;
+                    _dropHighlightedNodeToCapture = dropHighlightedNode;
+                    CapturedSelectedNodeDraw = false;
+                    _captureSelectedNodeDraw = true;
+                    try
+                    {
+                        Invalidate();
+                        Update();
+                    }
+                    finally
+                    {
+                        _captureSelectedNodeDraw = false;
+                    }
+
+                    m.Result = IntPtr.Zero;
+                    return;
+                }
+            }
+
+            base.DefWndProc(ref m);
+        }
+    }
+}
+#pragma warning restore SYSLIB5002
