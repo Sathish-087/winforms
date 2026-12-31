@@ -171,6 +171,92 @@ public partial class FormTests
     }
 
     [WinFormsFact]
+    public void Form_WmDpiChanged_MdiChildAnchoredTabControl_ReturnTripRestoresBoundsWithoutDrift()
+    {
+        using RemoteInvokeHandle handle = RemoteExecutor.Invoke(() =>
+        {
+            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2).Should().BeTrue();
+
+            using DpiTestForm parent = new()
+            {
+                AutoScaleMode = AutoScaleMode.Font,
+                Bounds = new Rectangle(50, 50, 900, 700),
+                IsMdiContainer = true
+            };
+            using DpiTestForm child = new()
+            {
+                AutoScaleMode = AutoScaleMode.Font,
+                MdiParent = parent,
+                WindowState = FormWindowState.Maximized
+            };
+            using TabControl tabControl = new()
+            {
+                Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
+                Bounds = new Rectangle(8, 8, 400, 300)
+            };
+            TabPage tabPage = new("Page");
+            using ListView listView = new()
+            {
+                Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
+                Bounds = new Rectangle(8, 8, 120, 80)
+            };
+            tabPage.Controls.Add(listView);
+            tabControl.TabPages.Add(tabPage);
+            child.Controls.Add(tabControl);
+
+            parent.Show();
+            child.Show();
+            Application.DoEvents();
+
+            // Use each runtime-created form's current font metrics as its autoscale baseline.
+            parent.AutoScaleDimensions = parent.CurrentAutoScaleDimensions;
+            child.AutoScaleDimensions = child.CurrentAutoScaleDimensions;
+            parent.PerformAutoScale();
+            child.PerformAutoScale();
+
+            // Initialize the anchored bounds against the actual maximized child client area.
+            Rectangle childDisplayRectangle = child.DisplayRectangle;
+            tabControl.Bounds = Rectangle.Inflate(childDisplayRectangle, -8, -8);
+            Application.DoEvents();
+
+            Control mdiClient = parent.Controls[0];
+            Control[] nestedControls = [mdiClient, child, tabControl, tabPage, listView];
+            int originalDpi = parent.DeviceDpi;
+            int higherDpi = originalDpi + originalDpi / 2;
+            Rectangle originalParentBounds = parent.Bounds;
+            Rectangle originalTabBounds = tabControl.Bounds;
+            Rectangle originalListViewBounds = listView.Bounds;
+
+            for (int i = 0; i < 3; i++)
+            {
+                Size higherSize = GetDpiScaledSize(parent, higherDpi);
+                SendMdiDpiChange(
+                    parent,
+                    nestedControls,
+                    higherDpi,
+                    new Rectangle(originalParentBounds.Location, higherSize));
+
+                Size returnSize = GetDpiScaledSize(parent, originalDpi);
+                returnSize.Should().Be(originalParentBounds.Size);
+                SendMdiDpiChange(
+                    parent,
+                    nestedControls,
+                    originalDpi,
+                    new Rectangle(originalParentBounds.Location, returnSize));
+
+                parent.Bounds.Should().Be(originalParentBounds);
+                child.WindowState.Should().Be(FormWindowState.Maximized);
+                string transitionContext = $"child={child.Bounds}/{child.ClientRectangle}, MDI client={mdiClient.Bounds}, "
+                    + $"tab page={tabPage.Bounds}/{tabPage.DisplayRectangle}, DPI={child.DeviceDpi}";
+                AssertWithin(tabControl.Bounds, originalTabBounds, 1, nameof(tabControl), transitionContext);
+                AssertWithin(listView.Bounds, originalListViewBounds, 1, nameof(listView), transitionContext);
+            }
+        });
+
+        handle.ExitCode.Should().Be(RemoteExecutor.SuccessExitCode);
+    }
+
+    [WinFormsFact]
     public void Form_WmDpiChanged_CancelledByHandler_DoesNotApplySuggestedRectangle()
     {
         // A DpiChanged handler cancels the change: the form is not moved or resized to the
@@ -240,12 +326,55 @@ public partial class FormTests
         (int)Math.Round(bounds.Width * factor.Width),
         (int)Math.Round(bounds.Height * factor.Height));
 
-    private static void AssertWithin(Rectangle actual, Rectangle expected, int tolerance)
+    private static void AssertWithin(
+        Rectangle actual,
+        Rectangle expected,
+        int tolerance,
+        string controlName = "control",
+        string? context = null)
     {
-        Math.Abs(actual.X - expected.X).Should().BeLessThanOrEqualTo(tolerance);
-        Math.Abs(actual.Y - expected.Y).Should().BeLessThanOrEqualTo(tolerance);
-        Math.Abs(actual.Width - expected.Width).Should().BeLessThanOrEqualTo(tolerance);
-        Math.Abs(actual.Height - expected.Height).Should().BeLessThanOrEqualTo(tolerance);
+        string because = context is null
+            ? $"{controlName} bounds: actual {actual}, expected {expected}"
+            : $"{controlName} bounds: actual {actual}, expected {expected}; {context}";
+        Math.Abs(actual.X - expected.X).Should().BeLessThanOrEqualTo(tolerance, because);
+        Math.Abs(actual.Y - expected.Y).Should().BeLessThanOrEqualTo(tolerance, because);
+        Math.Abs(actual.Width - expected.Width).Should().BeLessThanOrEqualTo(tolerance, because);
+        Math.Abs(actual.Height - expected.Height).Should().BeLessThanOrEqualTo(tolerance, because);
+    }
+
+    private static unsafe void SendMdiDpiChange(
+        DpiTestForm form,
+        Control[] nestedControls,
+        int newDpi,
+        Rectangle suggested)
+    {
+        WPARAM dpiParam = WPARAM.MAKEWPARAM(newDpi, newDpi);
+
+        for (int i = nestedControls.Length - 1; i >= 0; i--)
+        {
+            PInvokeCore.SendMessage(nestedControls[i], PInvokeCore.WM_DPICHANGED_BEFOREPARENT, dpiParam);
+        }
+
+        RECT* rect = (RECT*)NativeMemory.Alloc((nuint)sizeof(RECT));
+        try
+        {
+            *rect = suggested;
+            Message dpiChanged = Message.Create(
+                form.Handle,
+                (int)PInvokeCore.WM_DPICHANGED,
+                (nint)dpiParam,
+                (nint)rect);
+            form.WndProc(ref dpiChanged);
+        }
+        finally
+        {
+            NativeMemory.Free(rect);
+        }
+
+        foreach (Control control in nestedControls)
+        {
+            PInvokeCore.SendMessage(control, PInvokeCore.WM_DPICHANGED_AFTERPARENT);
+        }
     }
 
     // Asks the form for its size at another DPI, as the OS does before WM_DPICHANGED.

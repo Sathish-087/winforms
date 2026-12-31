@@ -1,4 +1,6 @@
 #nullable enable
+override System.Windows.Forms.ContainerControl.OnDpiChangedAfterParent(System.EventArgs! e) -> void
+override System.Windows.Forms.ContainerControl.OnDpiChangedBeforeParent(System.EventArgs! e) -> void
 override System.Windows.Forms.GroupBox.OnPaintBackground(System.Windows.Forms.PaintEventArgs! pevent) -> void
 override System.Windows.Forms.UpDownBase.OnParentFontChanged(System.EventArgs! e) -> void
 static System.Windows.Forms.Application.SystemVisualSettings.get -> System.Windows.Forms.SystemVisualSettings!

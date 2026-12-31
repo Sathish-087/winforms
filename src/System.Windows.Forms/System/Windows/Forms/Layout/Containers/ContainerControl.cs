@@ -44,6 +44,10 @@ public class ContainerControl : ScrollableControl, IContainerControl
     /// </summary>
     private bool _isScaledByDpiChangedEvent;
 
+    private DpiAnchorInfoSnapshot? _dpiAnchorInfoSnapshot;
+
+    private HashSet<Control>? _dpiAnchorInfoHandlerChangedControls;
+
     private BitVector32 _state;
 
     /// <summary>
@@ -841,6 +845,189 @@ public class ContainerControl : ScrollableControl, IContainerControl
 
         OnBindingContextChanged(EventArgs.Empty);
     }
+
+    /// <summary>
+    ///  Captures descendant anchor offsets before a maximized MDI child is DPI-scaled.
+    /// </summary>
+    protected override void OnDpiChangedBeforeParent(EventArgs e)
+    {
+        base.OnDpiChangedBeforeParent(e);
+
+        if (IsDisposed
+            || Disposing
+            || OriginalDeviceDpiInternal == DeviceDpi
+            || this is not Form
+            {
+                IsMdiChild: true,
+                WindowState: FormWindowState.Maximized,
+                AutoScaleMode: AutoScaleMode.Font
+            })
+        {
+            return;
+        }
+
+        SizeF autoScaleDimensions = CurrentAutoScaleDimensions;
+        List<DpiAnchorInfo>? anchors = null;
+        CaptureDpiAnchorInfo(this, ref anchors);
+
+        _dpiAnchorInfoSnapshot = anchors is null
+            ? null
+            : new DpiAnchorInfoSnapshot(autoScaleDimensions, DeviceDpi, anchors);
+    }
+
+    /// <summary>
+    ///  Restores descendant anchor offsets after a maximized MDI child has been DPI-scaled.
+    /// </summary>
+    protected override void OnDpiChangedAfterParent(EventArgs e)
+    {
+        RestoreDpiAnchorInfo();
+        base.OnDpiChangedAfterParent(e);
+    }
+
+    internal void BeginDpiChangedHandler()
+    {
+        _dpiAnchorInfoHandlerChangedControls = null;
+    }
+
+    internal void EndDpiChangedHandler()
+    {
+        DpiAnchorInfoSnapshot? snapshot = _dpiAnchorInfoSnapshot;
+        if (snapshot is null)
+        {
+            return;
+        }
+
+        foreach (DpiAnchorInfo anchor in snapshot.Anchors)
+        {
+            Control control = anchor.Control;
+            if (control.IsDisposed || control.Bounds != anchor.Bounds)
+            {
+                (_dpiAnchorInfoHandlerChangedControls ??= []).Add(control);
+                continue;
+            }
+
+            if (DefaultLayout.GetAnchorInfo(control) is { } anchorInfo
+                && (anchorInfo.Left != anchor.Left
+                    || anchorInfo.Top != anchor.Top
+                    || anchorInfo.Right != anchor.Right
+                    || anchorInfo.Bottom != anchor.Bottom))
+            {
+                (_dpiAnchorInfoHandlerChangedControls ??= []).Add(control);
+            }
+        }
+    }
+
+    private static void CaptureDpiAnchorInfo(Control parent, ref List<DpiAnchorInfo>? anchors)
+    {
+        ControlCollection children = parent.Controls;
+        for (int i = 0; i < children.Count; i++)
+        {
+            Control child = children[i];
+            if (child.ParentInternal is { } anchorParent
+                && anchorParent.LayoutEngine == DefaultLayout.Instance
+                && !DefaultLayout.UseAnchorLayoutV2(child)
+                && DefaultLayout.GetAnchorInfo(child) is { } anchorInfo)
+            {
+                anchors ??= [];
+                anchors.Add(new DpiAnchorInfo(
+                    child,
+                    anchorParent,
+                    anchorParent.DisplayRectangle,
+                    DefaultLayout.GetAnchor(child),
+                    anchorInfo.Left,
+                    anchorInfo.Top,
+                    anchorInfo.Right,
+                    anchorInfo.Bottom,
+                    child.Bounds));
+            }
+
+            CaptureDpiAnchorInfo(child, ref anchors);
+        }
+    }
+
+    private void RestoreDpiAnchorInfo()
+    {
+        DpiAnchorInfoSnapshot? snapshot = _dpiAnchorInfoSnapshot;
+        _dpiAnchorInfoSnapshot = null;
+
+        if (snapshot is null
+            || snapshot.DeviceDpi != DeviceDpi
+            || this is not Form
+            {
+                IsMdiChild: true,
+                WindowState: FormWindowState.Maximized,
+                AutoScaleMode: AutoScaleMode.Font
+            })
+        {
+            return;
+        }
+
+        SizeF autoScaleFactor = GetCurrentAutoScaleFactor(CurrentAutoScaleDimensions, snapshot.AutoScaleDimensions);
+
+        foreach (DpiAnchorInfo anchor in snapshot.Anchors)
+        {
+            Control control = anchor.Control;
+            Control? parent = control.ParentInternal;
+            if (control.IsDisposed
+                || _dpiAnchorInfoHandlerChangedControls?.Contains(control) == true
+                || !ReferenceEquals(control.FindForm(), this)
+                || parent is null
+                || !ReferenceEquals(parent, anchor.Parent)
+                || parent.LayoutEngine != DefaultLayout.Instance
+                || DefaultLayout.UseAnchorLayoutV2(control)
+                || DefaultLayout.GetAnchor(control) != anchor.Anchor
+                || DefaultLayout.GetAnchorInfo(control) is not { } anchorInfo)
+            {
+                continue;
+            }
+
+            Rectangle parentDisplayRectangle = parent.DisplayRectangle;
+            double widthFactor = anchor.ParentDisplayRectangle.Width > 0
+                ? (double)parentDisplayRectangle.Width / anchor.ParentDisplayRectangle.Width
+                : autoScaleFactor.Width;
+            double heightFactor = anchor.ParentDisplayRectangle.Height > 0
+                ? (double)parentDisplayRectangle.Height / anchor.ParentDisplayRectangle.Height
+                : autoScaleFactor.Height;
+
+            if (ReferenceEquals(parent, this)
+                && (anchor.Anchor & (AnchorStyles.Top | AnchorStyles.Bottom))
+                    == (AnchorStyles.Top | AnchorStyles.Bottom))
+            {
+                heightFactor = autoScaleFactor.Height;
+            }
+
+            anchorInfo.Left = (int)Math.Round(anchor.Left * widthFactor);
+            anchorInfo.Top = (int)Math.Round(anchor.Top * heightFactor);
+            anchorInfo.Right = (int)Math.Round(anchor.Right * widthFactor);
+            anchorInfo.Bottom = (int)Math.Round(anchor.Bottom * heightFactor);
+
+            parent.PerformLayout(control, PropertyNames.Anchor);
+        }
+
+        _dpiAnchorInfoHandlerChangedControls = null;
+    }
+
+    /// <summary>
+    ///  Stores an anchored control's offsets before a DPI transition.
+    /// </summary>
+    private readonly record struct DpiAnchorInfo(
+        Control Control,
+        Control Parent,
+        Rectangle ParentDisplayRectangle,
+        AnchorStyles Anchor,
+        int Left,
+        int Top,
+        int Right,
+        int Bottom,
+        Rectangle Bounds);
+
+    /// <summary>
+    ///  Stores the autoscale dimensions and descendant anchors for one DPI transition.
+    /// </summary>
+    private sealed record DpiAnchorInfoSnapshot(
+        SizeF AutoScaleDimensions,
+        int DeviceDpi,
+        List<DpiAnchorInfo> Anchors);
 
     /// <summary>
     ///  We override this to clear the current autoscale cache.

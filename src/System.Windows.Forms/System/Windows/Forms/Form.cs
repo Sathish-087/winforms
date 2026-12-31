@@ -4542,7 +4542,9 @@ public partial class Form : ContainerControl
             OriginalDeviceDpiInternal = e.DeviceDpiOld;
 
             // call any additional handlers
+            BeginDpiChangedHandler();
             ((DpiChangedEventHandler?)Events[s_dpiChangedEvent])?.Invoke(this, e);
+            EndDpiChangedHandler();
 
             if (e.Cancel)
             {
