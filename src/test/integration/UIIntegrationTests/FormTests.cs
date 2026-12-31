@@ -170,43 +170,51 @@ public class FormTests : ControlTestBase
     }
 
     [WinFormsFact]
-    public void Form_HideOwnedChild_ActivatesOwnerOnlyWhenChildWasActive()
+    public async Task Form_HideOwnedChild_ActivatesOwnerOnlyWhenChildWasActive()
     {
         using Form owner = new();
         using Form child = new();
 
+#pragma warning disable VSTHRD103 // Call async methods when in an async method
         owner.Show();
         child.Show(owner);
-        ActivateForm(child);
+#pragma warning restore VSTHRD103
+        await ActivateFormAsync(child);
 
         child.Hide();
 
-        Assert.Equal((HWND)owner.Handle, PInvokeCore.GetForegroundWindow());
+        await AssertForegroundAsync(owner);
 
         using Form unrelated = new();
+#pragma warning disable VSTHRD103 // Call async methods when in an async method
         child.Show(owner);
         unrelated.Show();
-        ActivateForm(unrelated);
+#pragma warning restore VSTHRD103
+        await ActivateFormAsync(unrelated);
 
-        Assert.Equal((HWND)unrelated.Handle, PInvokeCore.GetForegroundWindow());
+        await AssertForegroundAsync(unrelated);
 
         child.Hide();
 
-        Assert.Equal((HWND)unrelated.Handle, PInvokeCore.GetForegroundWindow());
+        await AssertForegroundAsync(unrelated);
     }
 
     [WinFormsFact]
-    public void Form_ShowUnownedPopup_DoesNotChangeManagedOwner()
+    public async Task Form_ShowUnownedPopup_DoesNotChangeManagedOwner()
     {
         using Form owner = new();
         using Form child = new();
         using Form popup = new();
 
+#pragma warning disable VSTHRD103 // Call async methods when in an async method
         owner.Show();
         child.Show(owner);
-        ActivateForm(child);
+#pragma warning restore VSTHRD103
+        await ActivateFormAsync(child);
 
+#pragma warning disable VSTHRD103 // Call async methods when in an async method
         popup.Show();
+#pragma warning restore VSTHRD103
 
         Assert.Null(popup.Owner);
         Assert.True(owner.Visible);
@@ -214,16 +222,16 @@ public class FormTests : ControlTestBase
 
         popup.Hide();
 
-        ActivateForm(child);
-        Assert.Equal((HWND)child.Handle, PInvokeCore.GetForegroundWindow());
+        await ActivateFormAsync(child);
+        await AssertForegroundAsync(child);
 
         child.Hide();
 
-        Assert.Equal((HWND)owner.Handle, PInvokeCore.GetForegroundWindow());
+        await AssertForegroundAsync(owner);
     }
 
     [WinFormsFact]
-    public void Form_HideOwnedChild_PreservesActivationChangedDuringVisibleChanged()
+    public async Task Form_HideOwnedChild_PreservesActivationChangedDuringVisibleChanged()
     {
         using Form owner = new() { TopMost = true };
         using Form child = new() { TopMost = true };
@@ -232,13 +240,17 @@ public class FormTests : ControlTestBase
 
         try
         {
+#pragma warning disable VSTHRD103 // Call async methods when in an async method
             owner.Show();
             child.Show(owner);
-            ActivateForm(child);
+#pragma warning restore VSTHRD103
+            await ActivateFormAsync(child);
             Assert.True(child.Active);
 
+#pragma warning disable VSTHRD103 // Call async methods when in an async method
             unrelated.Show(owner);
             unrelated.Hide();
+#pragma warning restore VSTHRD103
 
             child.VisibleChanged += (_, _) =>
             {
@@ -247,7 +259,7 @@ public class FormTests : ControlTestBase
                     unrelated.Show(owner);
                     Point activationPoint = unrelated.PointToScreen(new Point(unrelated.Width / 2, unrelated.Height / 2));
                     PInvoke.SetCursorPos(activationPoint.X, activationPoint.Y);
-                    new System.Windows.Forms.UITests.Input.InputSimulator().Mouse.LeftButtonClick();
+                    new InputSimulator().Mouse.LeftButtonClick();
                     PInvoke.SetWindowPos(
                         (HWND)unrelated.Handle,
                         HWND.HWND_TOPMOST,
@@ -265,7 +277,7 @@ public class FormTests : ControlTestBase
 
             child.Hide();
 
-            Assert.Equal((HWND)unrelated.Handle, PInvokeCore.GetForegroundWindow());
+            await AssertForegroundAsync(unrelated);
         }
         finally
         {
@@ -277,7 +289,15 @@ public class FormTests : ControlTestBase
         }
     }
 
-    private static void ActivateForm(Form form)
+    private static async Task AssertForegroundAsync(Form form)
+    {
+        bool acquired = await WaitForAsync(() => PInvokeCore.GetForegroundWindow() == (HWND)form.Handle);
+        Assert.True(acquired,
+            $"Form {form.Handle} did not become the foreground window within {s_snapTimeout}. "
+            + $"Foreground window: {PInvokeCore.GetForegroundWindow()}.");
+    }
+
+    private static async Task ActivateFormAsync(Form form)
     {
         PInvoke.SetWindowPos(
             (HWND)form.Handle,
@@ -292,7 +312,7 @@ public class FormTests : ControlTestBase
         PInvoke.SetFocus((HWND)form.Handle);
         Point activationPoint = form.PointToScreen(new Point(form.Width / 2, form.Height / 2));
         PInvoke.SetCursorPos(activationPoint.X, activationPoint.Y);
-        new System.Windows.Forms.UITests.Input.InputSimulator().Mouse.LeftButtonClick();
+        new InputSimulator().Mouse.LeftButtonClick();
         PInvoke.SetWindowPos(
             (HWND)form.Handle,
             HWND.HWND_NOTOPMOST,
@@ -301,5 +321,7 @@ public class FormTests : ControlTestBase
             0,
             0,
             SET_WINDOW_POS_FLAGS.SWP_NOMOVE | SET_WINDOW_POS_FLAGS.SWP_NOSIZE);
+
+        await AssertForegroundAsync(form);
     }
 }
